@@ -62,6 +62,21 @@ cd skillhearth
 cargo install --path .
 ```
 
+### Install as an Agent Skill / Plugin
+
+Let your AI harnesses discover and use `skillhearth` automatically:
+
+```bash
+# Claude Code plugin marketplace
+/plugin install skillhearth --marketplace SayyakuHajime/skillhearth
+
+# skills.sh (Claude Code, Codex, Cursor, OpenCode, Gemini, etc.)
+npx skills add SayyakuHajime/skillhearth
+
+# Hermes Agent
+hermes skills install SayyakuHajime/skillhearth
+```
+
 Initialize your canonical `~/.skillhearth/` home (or seed it from an existing `~/.hermes/`):
 
 ```bash
