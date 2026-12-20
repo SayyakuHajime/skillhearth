@@ -4,6 +4,7 @@ use crate::config::HearthPaths;
 use chrono::{DateTime, Local, TimeZone};
 use regex::bytes::RegexBuilder as BytesRegexBuilder;
 use rusqlite::{Connection, OpenFlags, params, types::ValueRef};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -13,7 +14,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 pub const SOURCES: &[&str] = &["all", "hermes", "t3", "claude", "codex", "opencode"];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionSummary {
     pub harness: String,
     pub id: String,
@@ -398,7 +399,7 @@ fn search_t3(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSumma
          LEFT JOIN orchestration_v2_projection_messages m
            ON m.thread_id = t.thread_id AND m.role IN ('user', 'assistant')
          WHERE t.deleted_at IS NULL
-           AND (t.title LIKE ?1 OR json_extract(m.payload_json, '$.text') LIKE ?2)
+           AND (t.title LIKE ?1 OR m.payload_json LIKE ?2)
          ORDER BY ts DESC
          LIMIT ?3",
     ) else {
@@ -1022,9 +1023,9 @@ fn search_opencode(paths: &HearthPaths, query: &str, limit: usize) -> Vec<Sessio
     let Ok(mut stmt) = conn.prepare(
         "SELECT DISTINCT s.id, s.title, s.directory, COALESCE(s.time_updated, s.time_created) AS ts
          FROM session s
-         LEFT JOIN part p ON p.session_id = s.id AND json_extract(p.data, '$.type') = 'text'
+         LEFT JOIN part p ON p.session_id = s.id
          WHERE s.time_archived IS NULL
-           AND (s.title LIKE ?1 OR json_extract(p.data, '$.text') LIKE ?2)
+           AND (s.title LIKE ?1 OR p.data LIKE ?2)
          ORDER BY ts DESC
          LIMIT ?3",
     ) else {

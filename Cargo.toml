@@ -9,6 +9,7 @@ repository = "https://github.com/SayyakuHajime/skillhearth"
 [dependencies]
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
+notify = "8"
 regex = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

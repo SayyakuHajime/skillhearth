@@ -30,6 +30,24 @@ pub struct HearthPaths {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomHarness {
+    pub name: String,
+    pub root: String,
+    #[serde(default)]
+    pub skills_dir: Option<String>,
+    #[serde(default)]
+    pub rules_file: Option<String>,
+    #[serde(default)]
+    pub mcp_file: Option<String>,
+    #[serde(default = "default_mcp_key")]
+    pub mcp_key: String,
+}
+
+fn default_mcp_key() -> String {
+    "mcpServers".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserConfig {
     #[serde(default)]
     pub shared_folders: Vec<String>,
@@ -37,6 +55,8 @@ pub struct UserConfig {
     pub extra_rules: Vec<String>,
     #[serde(default = "default_secrets_rule")]
     pub secrets_rule: String,
+    #[serde(default)]
+    pub custom_harnesses: Vec<CustomHarness>,
 }
 
 fn default_secrets_rule() -> String {
@@ -49,6 +69,7 @@ impl Default for UserConfig {
             shared_folders: Vec::new(),
             extra_rules: Vec::new(),
             secrets_rule: default_secrets_rule(),
+            custom_harnesses: Vec::new(),
         }
     }
 }
@@ -164,48 +185,78 @@ impl HearthPaths {
         canonical_or_raw(&self.source_dir) == canonical_or_raw(&self.hermes_dir)
     }
 
-    pub fn provider_skill_dirs(&self) -> Vec<(&'static str, PathBuf, PathBuf)> {
+    pub fn provider_skill_dirs(&self) -> Vec<(String, PathBuf, PathBuf)> {
         let mut dirs = vec![
-            ("claude", self.claude_dir.clone(), self.claude_dir.join("skills")),
             (
-                "gemini",
+                "claude".to_string(),
+                self.claude_dir.clone(),
+                self.claude_dir.join("skills"),
+            ),
+            (
+                "gemini".to_string(),
                 self.gemini_dir.clone(),
                 self.gemini_dir.join("config").join("skills"),
             ),
-            ("codex", self.codex_dir.clone(), self.codex_dir.join("skills")),
             (
-                "opencode",
+                "codex".to_string(),
+                self.codex_dir.clone(),
+                self.codex_dir.join("skills"),
+            ),
+            (
+                "opencode".to_string(),
                 self.opencode_config_dir.clone(),
                 self.opencode_config_dir.join("skills"),
             ),
         ];
         if !self.is_hermes_source() {
-            dirs.push(("hermes", self.hermes_dir.clone(), self.hermes_dir.join("skills")));
+            dirs.push((
+                "hermes".to_string(),
+                self.hermes_dir.clone(),
+                self.hermes_dir.join("skills"),
+            ));
+        }
+        let cfg = load_user_config(self);
+        for ch in cfg.custom_harnesses {
+            if let Some(sdir) = ch.skills_dir {
+                let root = expand_tilde(&ch.root, &self.home);
+                let skills = expand_tilde(&sdir, &self.home);
+                dirs.push((ch.name, root, skills));
+            }
         }
         dirs
     }
 
-    pub fn sync_rule_targets(&self) -> Vec<(&'static str, PathBuf, PathBuf, &'static str)> {
-        vec![
+    pub fn sync_rule_targets(&self) -> Vec<(String, PathBuf, PathBuf, String)> {
+        let mut targets = vec![
             (
-                "gemini",
+                "gemini".to_string(),
                 self.gemini_dir.clone(),
                 self.gemini_dir.join("GEMINI.md"),
-                "~/.gemini/config/skills/",
+                "~/.gemini/config/skills/".to_string(),
             ),
             (
-                "codex",
+                "codex".to_string(),
                 self.codex_dir.clone(),
                 self.codex_dir.join("AGENTS.md"),
-                "~/.codex/skills/",
+                "~/.codex/skills/".to_string(),
             ),
             (
-                "opencode",
+                "opencode".to_string(),
                 self.opencode_config_dir.clone(),
                 self.opencode_config_dir.join("AGENTS.md"),
-                "~/.config/opencode/skills/",
+                "~/.config/opencode/skills/".to_string(),
             ),
-        ]
+        ];
+        let cfg = load_user_config(self);
+        for ch in cfg.custom_harnesses {
+            if let Some(rfile) = ch.rules_file {
+                let root = expand_tilde(&ch.root, &self.home);
+                let rules = expand_tilde(&rfile, &self.home);
+                let label = ch.skills_dir.unwrap_or_else(|| format!("{}/skills/", ch.root));
+                targets.push((ch.name, root, rules, label));
+            }
+        }
+        targets
     }
 
     pub fn claude_md(&self) -> PathBuf {

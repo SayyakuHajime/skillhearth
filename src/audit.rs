@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone)]
@@ -174,81 +175,123 @@ pub fn estimate_skill_budget(items: &[SkillItem], max_desc_chars: usize) -> Skil
     }
 }
 
-pub fn audit_skills(paths: &HearthPaths) -> Vec<AuditFinding> {
-    let (items, _) = collect_skills_inventory(paths);
-    let hidden_unicode_re =
-        Regex::new(r"[\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{feff}\u{e0000}-\u{e007f}]")
-            .unwrap();
-    let high_patterns = [
-        (
-            "prompt-injection",
-            Regex::new(r"(?i)\b(ignore (all )?previous instructions|disregard all prior|system prompt override|exfiltrate)\b")
-                .unwrap(),
-        ),
-        (
-            "pipe-to-shell",
-            Regex::new(r"(?i)\b(curl|wget)\b[^\n|]{0,160}\|\s*(ba)?sh\b").unwrap(),
-        ),
-    ];
-    let med_patterns = [
-        (
-            "secret-path-ref",
-            Regex::new(r"(?i)(~/\.hermes/auth\.json|mcp-tokens/|google_client_secret|\.credentials\.json|~/\.ssh/id_)")
-                .unwrap(),
-        ),
-        (
-            "base64-exec",
-            Regex::new(r"(?i)base64\s+(-d|--decode)\s*\|\s*(ba)?sh\b").unwrap(),
-        ),
-    ];
-    let guard_re =
-        Regex::new(r"(?i)\b(never|do not|don't|forbid|off limits|avoid|block|redact)\b").unwrap();
+struct AuditMatchers {
+    hidden_unicode: Regex,
+    high: Vec<(&'static str, Regex)>,
+    med: Vec<(&'static str, Regex)>,
+    guard: Regex,
+}
 
-    let mut findings = Vec::new();
-    for it in &items {
-        let Ok(content) = fs::read_to_string(&it.path) else {
-            continue;
-        };
-        for (idx, line) in content.lines().enumerate() {
-            let lineno = idx + 1;
-            let snippet: String = line.trim().chars().take(120).collect();
-            if hidden_unicode_re.is_match(line) {
-                findings.push(AuditFinding {
-                    severity: "HIGH",
-                    rule: "hidden-unicode",
-                    skill: it.dir_name.clone(),
-                    file: it.path.display().to_string(),
-                    line: lineno,
-                    snippet: snippet.clone(),
-                });
-            }
-            if !guard_re.is_match(line) {
-                for (rule, pat) in &high_patterns {
-                    if pat.is_match(line) {
-                        findings.push(AuditFinding {
-                            severity: "HIGH",
-                            rule,
-                            skill: it.dir_name.clone(),
-                            file: it.path.display().to_string(),
-                            line: lineno,
-                            snippet: snippet.clone(),
-                        });
-                    }
+fn audit_matchers() -> &'static AuditMatchers {
+    static M: OnceLock<AuditMatchers> = OnceLock::new();
+    M.get_or_init(|| AuditMatchers {
+        hidden_unicode: Regex::new(
+            r"[\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{feff}\u{e0000}-\u{e007f}]",
+        )
+        .unwrap(),
+        high: vec![
+            (
+                "prompt-injection",
+                Regex::new(r"(?i)\b(ignore (all )?previous instructions|disregard all prior|system prompt override|exfiltrate)\b")
+                    .unwrap(),
+            ),
+            (
+                "pipe-to-shell",
+                Regex::new(r"(?i)\b(curl|wget)\b[^\n|]{0,160}\|\s*(ba)?sh\b").unwrap(),
+            ),
+        ],
+        med: vec![
+            (
+                "secret-path-ref",
+                Regex::new(r"(?i)(~/\.hermes/auth\.json|mcp-tokens/|google_client_secret|\.credentials\.json|~/\.ssh/id_)")
+                    .unwrap(),
+            ),
+            (
+                "base64-exec",
+                Regex::new(r"(?i)base64\s+(-d|--decode)\s*\|\s*(ba)?sh\b").unwrap(),
+            ),
+        ],
+        guard: Regex::new(r"(?i)\b(never|do not|don't|forbid|off limits|avoid|block|redact)\b")
+            .unwrap(),
+    })
+}
+
+fn scan_skill_item(it: &SkillItem, m: &AuditMatchers) -> Vec<AuditFinding> {
+    let Ok(content) = fs::read_to_string(&it.path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let lineno = idx + 1;
+        if m.hidden_unicode.is_match(line) {
+            out.push(AuditFinding {
+                severity: "HIGH",
+                rule: "hidden-unicode",
+                skill: it.dir_name.clone(),
+                file: it.path.display().to_string(),
+                line: lineno,
+                snippet: line.trim().chars().take(120).collect(),
+            });
+        }
+        if !m.guard.is_match(line) {
+            for (rule, pat) in &m.high {
+                if pat.is_match(line) {
+                    out.push(AuditFinding {
+                        severity: "HIGH",
+                        rule,
+                        skill: it.dir_name.clone(),
+                        file: it.path.display().to_string(),
+                        line: lineno,
+                        snippet: line.trim().chars().take(120).collect(),
+                    });
                 }
-                for (rule, pat) in &med_patterns {
-                    if pat.is_match(line) {
-                        findings.push(AuditFinding {
-                            severity: "MEDIUM",
-                            rule,
-                            skill: it.dir_name.clone(),
-                            file: it.path.display().to_string(),
-                            line: lineno,
-                            snippet: snippet.clone(),
-                        });
-                    }
+            }
+            for (rule, pat) in &m.med {
+                if pat.is_match(line) {
+                    out.push(AuditFinding {
+                        severity: "MEDIUM",
+                        rule,
+                        skill: it.dir_name.clone(),
+                        file: it.path.display().to_string(),
+                        line: lineno,
+                        snippet: line.trim().chars().take(120).collect(),
+                    });
                 }
             }
         }
     }
-    findings
+    out
+}
+
+pub fn audit_skills(paths: &HearthPaths) -> Vec<AuditFinding> {
+    let (items, _) = collect_skills_inventory(paths);
+    let m = audit_matchers();
+    if items.len() < 16 {
+        return items.iter().flat_map(|it| scan_skill_item(it, m)).collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4);
+    let chunk_size = items.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let mut local = Vec::new();
+                    for it in chunk {
+                        local.extend(scan_skill_item(it, m));
+                    }
+                    local
+                })
+            })
+            .collect();
+        let mut all = Vec::new();
+        for h in handles {
+            if let Ok(mut v) = h.join() {
+                all.append(&mut v);
+            }
+        }
+        all
+    })
 }

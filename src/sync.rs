@@ -192,7 +192,7 @@ pub fn sync_rule_file(path: &Path, block: &str, dry_run: bool) -> bool {
     false
 }
 
-pub fn active_skill_dirs(paths: &HearthPaths) -> Vec<(&'static str, PathBuf)> {
+pub fn active_skill_dirs(paths: &HearthPaths) -> Vec<(String, PathBuf)> {
     paths
         .provider_skill_dirs()
         .into_iter()
@@ -289,7 +289,7 @@ fn is_symlink(path: &Path) -> bool {
 fn is_managed_symlink(
     paths: &HearthPaths,
     link: &Path,
-    skill_dirs: &[(&str, PathBuf)],
+    skill_dirs: &[(String, PathBuf)],
 ) -> bool {
     if !is_symlink(link) {
         return false;
@@ -913,6 +913,31 @@ pub fn sync_mcp(paths: &HearthPaths, dry_run: bool) -> McpSyncStats {
         }
     }
 
+    let cfg = load_user_config(paths);
+    for ch in cfg.custom_harnesses {
+        if let Some(mcp_file) = ch.mcp_file {
+            let root = crate::config::expand_tilde(&ch.root, &paths.home);
+            if root.exists() {
+                let path = crate::config::expand_tilde(&mcp_file, &paths.home);
+                let is_jsonc = path.extension().is_some_and(|e| e == "jsonc");
+                let (changed, n) = sync_json_mcp_target(
+                    &ch.name,
+                    &path,
+                    &ch.mcp_key,
+                    &servers,
+                    &prev_managed,
+                    |s| s.clone(),
+                    dry_run,
+                    is_jsonc,
+                );
+                stats.notes.extend(n);
+                if changed {
+                    stats.updated.push(ch.name);
+                }
+            }
+        }
+    }
+
     let mut managed: Vec<String> = servers.keys().cloned().collect();
     managed.sort();
     state.managed_mcp = managed;
@@ -974,9 +999,9 @@ pub fn run_sync(paths: &HearthPaths, dry_run: bool) -> SyncReport {
         if !root.exists() {
             continue;
         }
-        let block = build_sync_block(paths, label);
+        let block = build_sync_block(paths, &label);
         if sync_rule_file(&path, &block, dry_run) {
-            updated_rules.push(name.to_string());
+            updated_rules.push(name);
         }
     }
     if sync_hermes_memory(paths, dry_run) {

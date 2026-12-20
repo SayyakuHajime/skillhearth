@@ -326,3 +326,54 @@ fn test_claude_and_opencode_sessions_and_export() {
     assert!(md.contains("Increased timeout from 5s to 15s."));
     assert!(!md.contains("SECRET INTERNAL REASONING BLOAT"));
 }
+
+#[test]
+fn test_custom_harness_and_launchd_plist() {
+    use skillhearth::systemd::render_launchd_plist;
+    use skillhearth::watch::watch_paths;
+
+    let tmp = TempDir::new().unwrap();
+    let paths = make_env(tmp.path());
+    let custom_root = tmp.path().join(".cursor");
+    fs::create_dir_all(&custom_root).unwrap();
+
+    fs::write(
+        &paths.config_file,
+        serde_json::to_string_pretty(&json!({
+            "custom_harnesses": [{
+                "name": "cursor",
+                "root": custom_root.display().to_string(),
+                "skills_dir": custom_root.join("skills").display().to_string(),
+                "rules_file": custom_root.join("RULES.md").display().to_string(),
+                "mcp_file": custom_root.join("mcp.json").display().to_string(),
+                "mcp_key": "mcpServers"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &paths.mcp_file,
+        serde_json::to_string(&json!({
+            "mcpServers": {"fetch": {"command": "uvx", "args": ["mcp-server-fetch"]}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    add_skill(&paths.skills_dir, "coding/rust-helper", "Rust helper", "Safe.");
+
+    let res = run_sync(&paths, false);
+    assert!(res.rules_updated.contains(&"cursor".to_string()));
+    assert!(res.mcp.updated.contains(&"cursor".to_string()));
+    assert!(custom_root.join("RULES.md").exists());
+    assert!(custom_root.join("mcp.json").exists());
+    assert!(fs::symlink_metadata(custom_root.join("skills/rust-helper"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    let plist = render_launchd_plist(&paths, "/usr/local/bin/skillhearth");
+    assert!(plist.contains("io.skillhearth.sync"));
+    assert!(plist.contains("/usr/local/bin/skillhearth"));
+    assert!(!watch_paths(&paths).is_empty());
+}

@@ -7,7 +7,8 @@ use crate::sync::{
     active_skill_dirs, build_sync_block, compute_updated_rule_text, has_excluded_skill_part,
     load_canonical_mcp, load_skill_filters, run_sync, sync_hermes_memory, sync_mcp, sync_skills,
 };
-use crate::systemd::install_systemd_units;
+use crate::systemd::{install_launchd_agent, install_systemd_units};
+use crate::watch::run_watch;
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -37,13 +38,25 @@ enum Commands {
     Sync {
         #[arg(long)]
         dry_run: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Show read-only sync status, skill context budget, and filters
-    Status,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
     /// Scan active SKILL.md files for security issues & duplicates
     Audit {
         #[arg(long)]
         json: bool,
+    },
+    /// Watch canonical hearth and harness skill dirs for live cross-platform auto-sync
+    Watch {
+        #[arg(long, default_value_t = 300)]
+        debounce_ms: u64,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Initialize a canonical ~/.skillhearth home directory
     Init {
@@ -56,10 +69,15 @@ enum Commands {
     InitMcp,
     /// Create starter per-harness sync-filters.json
     InitFilters,
-    /// Create starter config.json for shared folders & extra rules
+    /// Create starter config.json for shared folders, extra rules & custom harnesses
     InitConfig,
     /// Install Linux systemd --user watcher units
     InstallSystemd {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Install macOS launchd LaunchAgent watcher plist
+    InstallLaunchd {
         #[arg(long)]
         dry_run: bool,
     },
@@ -80,6 +98,8 @@ enum SessionCommands {
         source: String,
         #[arg(long)]
         project: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Search titles and messages across harnesses
     Search {
@@ -88,6 +108,8 @@ enum SessionCommands {
         limit: usize,
         #[arg(long, default_value = "all")]
         source: String,
+        #[arg(long)]
+        json: bool,
     },
     /// Read transcript of a session by ID or prefix
     Read {
@@ -125,8 +147,7 @@ fn fmt_num(n: usize) -> String {
     out.chars().rev().collect()
 }
 
-pub fn cmd_status(paths: &HearthPaths) {
-    println!("=== Harness Detection ===");
+pub fn cmd_status(paths: &HearthPaths, as_json: bool) {
     let harnesses: [(&str, &Path); 7] = [
         ("source", &paths.source_dir),
         ("hermes", &paths.hermes_dir),
@@ -136,6 +157,38 @@ pub fn cmd_status(paths: &HearthPaths) {
         ("codex", &paths.codex_dir),
         ("opencode", &paths.opencode_config_dir),
     ];
+
+    if as_json {
+        let skill_preview = sync_skills(paths, true);
+        let (items, dups) = collect_skills_inventory(paths);
+        let budget = estimate_skill_budget(&items, 220);
+        let mcp_preview = sync_mcp(paths, true);
+        let mut harness_map = serde_json::Map::new();
+        for (name, path) in harnesses {
+            harness_map.insert(
+                name.to_string(),
+                json!({"present": path.exists(), "path": path.display().to_string()}),
+            );
+        }
+        let payload = json!({
+            "source_dir": paths.source_dir.display().to_string(),
+            "is_hermes_source": paths.is_hermes_source(),
+            "harnesses": harness_map,
+            "skills": {
+                "inventory_count": budget.count,
+                "est_listing_tokens": budget.est_tokens,
+                "duplicates": dups.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+                "missing_description": budget.missing_desc.len(),
+                "oversized": budget.oversized.len(),
+                "pending": skill_preview,
+            },
+            "mcp": mcp_preview,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+        return;
+    }
+
+    println!("=== Harness Detection ===");
     for (name, path) in harnesses {
         let suffix = if name == "hermes" && paths.is_hermes_source() {
             " (canonical source)"
@@ -175,7 +228,7 @@ pub fn cmd_status(paths: &HearthPaths) {
             println!("  {name:10}: harness not installed");
             continue;
         }
-        let block = build_sync_block(paths, label);
+        let block = build_sync_block(paths, &label);
         let current = fs::read_to_string(&path).unwrap_or_default();
         let updated = compute_updated_rule_text(&current, &block);
         let st = if updated == current {
@@ -339,8 +392,12 @@ pub fn cmd_audit(paths: &HearthPaths, as_json: bool) {
     }
 }
 
-pub fn cmd_sync(paths: &HearthPaths, dry_run: bool) {
+pub fn cmd_sync(paths: &HearthPaths, dry_run: bool, as_json: bool) {
     let res = run_sync(paths, dry_run);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap());
+        return;
+    }
     let prefix = if dry_run { "[dry-run] " } else { "" };
     let rules_str = if res.rules_updated.is_empty() {
         "none".to_string()
@@ -497,8 +554,17 @@ pub fn run() {
     let paths = HearthPaths::from_env();
 
     match cli.command {
-        Some(Commands::Status) => cmd_status(&paths),
+        Some(Commands::Status { json }) => cmd_status(&paths, json),
         Some(Commands::Audit { json }) => cmd_audit(&paths, json),
+        Some(Commands::Watch {
+            debounce_ms,
+            dry_run,
+        }) => {
+            if let Err(e) = run_watch(&paths, debounce_ms, dry_run || cli.dry_run) {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
         Some(Commands::Init { dir, from_hermes }) => {
             cmd_init_hearth(&paths, dir.as_deref(), from_hermes)
         }
@@ -514,8 +580,8 @@ pub fn run() {
         ),
         Some(Commands::InitConfig) => cmd_init_file(
             &paths.config_file,
-            &json!({"shared_folders": ["`~/projects`: code workspaces"], "extra_rules": []}),
-            "customize shared folders and extra standing rules",
+            &json!({"shared_folders": ["`~/projects`: code workspaces"], "extra_rules": [], "custom_harnesses": []}),
+            "customize shared folders, extra standing rules, and custom harnesses",
         ),
         Some(Commands::InstallSystemd { dry_run }) => {
             let res = install_systemd_units(&paths, dry_run);
@@ -531,26 +597,43 @@ pub fn run() {
                 );
             }
         }
+        Some(Commands::InstallLaunchd { dry_run }) => {
+            let res = install_launchd_agent(&paths, dry_run);
+            if dry_run {
+                println!("# {}\n{}", res.plist_file, res.plist_xml);
+            } else {
+                println!("Installed and loaded {}", res.plist_file);
+            }
+        }
         Some(Commands::Sessions { command }) => match command {
             SessionCommands::Recent {
                 limit,
                 source,
                 project,
+                json,
             } => {
-                for it in list_recent(&paths, limit, &source, project.as_deref()) {
-                    println!(
-                        "[{}] [{}] {} | {} | {}",
-                        it.ts, it.harness, it.id, it.title, it.project
-                    );
+                let items = list_recent(&paths, limit, &source, project.as_deref());
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&items).unwrap());
+                } else {
+                    for it in items {
+                        println!(
+                            "[{}] [{}] {} | {} | {}",
+                            it.ts, it.harness, it.id, it.title, it.project
+                        );
+                    }
                 }
             }
             SessionCommands::Search {
                 query,
                 limit,
                 source,
+                json,
             } => {
                 let res = search_sessions(&paths, &query, limit, &source);
-                if res.is_empty() {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res).unwrap());
+                } else if res.is_empty() {
                     println!("No matching sessions found.");
                 } else {
                     for it in res {
@@ -628,7 +711,7 @@ pub fn run() {
                 }
             }
         },
-        Some(Commands::Sync { dry_run }) => cmd_sync(&paths, dry_run || cli.dry_run),
-        None => cmd_sync(&paths, cli.dry_run),
+        Some(Commands::Sync { dry_run, json }) => cmd_sync(&paths, dry_run || cli.dry_run, json),
+        None => cmd_sync(&paths, cli.dry_run, false),
     }
 }
