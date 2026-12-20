@@ -14,7 +14,7 @@
 
 ## Why I Built This
 
-I bounce between AI coding tools constantly — **Hermes** for my daily memory and long-running workflows, **T3 Code** for multi-model work, plus **Claude Code**, **Codex**, **Gemini/Antigravity**, and **OpenCode** depending on which model fits the task or hasn't hit its quota yet.
+I bounce between AI coding tools constantly — **Hermes** for daily memory and long-running workflows, **T3 Code** for multi-model work, plus **Claude Code**, **Codex**, **Gemini/Antigravity**, and **OpenCode** depending on which model fits the task or hasn't hit its quota yet.
 
 Every time I switched tools, two things broke:
 
@@ -23,33 +23,33 @@ Every time I switched tools, two things broke:
 
 I looked at existing sync tools, and they either ignored Hermes completely, required running a manual sync command every time, or didn't bridge past sessions across harnesses without risking live app databases.
 
-So I wrote a small Python script + a `systemd` path watcher to keep one canonical hearth (`~/.skillhearth/`, or `~/.hermes/` if you already live there) as my single source of truth. Over time I added a read-only session bridge across all five harnesses, a token-stripped handoff exporter, non-destructive MCP sync, per-harness skill filtering, a skill context-budget check, and a static security audit. That script grew into **SkillHearth**.
+So I built **SkillHearth** — a single, fast **Rust** binary (~5 MB, zero runtime dependencies) that keeps one canonical hearth (`~/.skillhearth/`, or `~/.hermes/` if you already live there) synced across all your AI coding harnesses, with live watching, a skill context-budget & security audit, and a read-only cross-harness session bridge.
 
 ---
 
 ## What It Does
 
-- **Live auto-sync (`systemd --user`):** Edit `SOUL.md`, `USER.md`, `MEMORY.md`, `mcp.json`, `sync-filters.json`, or drop in a new skill — every detected harness updates automatically in the background.
-- **Zero-copy bidirectional skill symlinks:** Syncs active skills across your canonical source, Claude Code, Gemini/Antigravity, Codex, and OpenCode, pruning broken links automatically.
+- **Live auto-sync everywhere:** Built-in cross-platform `skillhearth watch` daemon (`notify`), plus native Linux `systemd --user` and macOS `launchd` generators.
+- **Zero-copy bidirectional skill symlinks:** Syncs active skills across your canonical hearth and every detected harness (including custom harnesses declared in `config.json`), pruning broken links automatically.
 - **Per-harness skill filters:** Exclude non-coding categories (like `category:career` or `resume-*`) from coding-only harnesses so you don't bloat their system prompts.
-- **Context-budget & security audit:** Estimates the exact token overhead of your skill listings (`SKILL.md` frontmatter) and flags oversized descriptions, duplicate names, hidden Unicode, prompt-injection patterns, and `curl | sh` commands.
+- **Context-budget & parallel security audit:** Estimates the exact token overhead of your skill listings (`SKILL.md` frontmatter) and scans in parallel for oversized descriptions, duplicate names, hidden Unicode, prompt-injection patterns, and `curl | sh` commands.
 - **Non-destructive MCP sync:** Maintain one canonical `mcp.json` using `${ENV_VAR}` placeholders; SkillHearth translates syntax per harness (`{env:VAR}` for OpenCode, `env_vars` + validated TOML for Codex) without touching servers you added manually.
-- **Read-only 5-harness session bridge:** Search, read, and export sessions across **Hermes, T3 Code, Claude Code, Codex, and OpenCode** using `?mode=ro` SQLite connections — zero risk of corrupting live app databases.
+- **Read-only 5-harness session bridge:** Parallelized search, read, and export across **Hermes, T3 Code, Claude Code, Codex, and OpenCode** using `?mode=ro` SQLite connections — zero risk of corrupting live app databases.
 - **Token-efficient handoffs:** `skillhearth sessions export <id>` strips thinking/reasoning blocks and raw tool outputs, collapsing tool calls into `[tools: ...]` notes so you can continue work in another harness without wasting tokens.
-- **Zero runtime dependencies:** Pure Python 3.11+ standard library.
+- **Single Rust binary (~5 MB):** Fast startup (~8–15 ms for sync/status), bundled read-only SQLite, zero runtime dependencies.
 
 ---
 
 ## Quick Start
 
 ```bash
-# Install with uv (recommended)
-uv tool install git+https://github.com/SayyakuHajime/skillhearth
+# Install with Cargo
+cargo install --git https://github.com/SayyakuHajime/skillhearth
 
-# Or install locally from a clone
+# Or build locally from a clone
 git clone https://github.com/SayyakuHajime/skillhearth.git
 cd skillhearth
-uv tool install --editable .
+cargo install --path .
 ```
 
 Initialize your canonical `~/.skillhearth/` home (or seed it from an existing `~/.hermes/`):
@@ -66,14 +66,35 @@ skillhearth status
 skillhearth sync --dry-run
 ```
 
-Run your first sync and (on Linux) turn on live background watching:
+Run your first sync and turn on live watching:
 
 ```bash
 skillhearth sync
-skillhearth install-systemd
+skillhearth watch              # cross-platform foreground watcher
+skillhearth install-systemd    # Linux systemd --user path watcher
+skillhearth install-launchd    # macOS LaunchAgent watcher
 ```
 
 > **Canonical home resolution:** `SKILLHEARTH_HOME` → `~/.skillhearth/` (default) → `~/.hermes/` (automatic backwards-compatible fallback if `~/.skillhearth/` doesn't exist yet and `~/.hermes/` does). When `~/.skillhearth/` is active, Hermes is synced as a first-class target alongside Claude, Codex, Gemini, and OpenCode.
+
+### Adding Custom Harnesses
+
+Add any additional harness (Cursor, Windsurf, Pi, Aider, etc.) in `~/.skillhearth/config.json` without touching code:
+
+```json
+{
+  "custom_harnesses": [
+    {
+      "name": "cursor",
+      "root": "~/.cursor",
+      "skills_dir": "~/.cursor/skills",
+      "rules_file": "~/.cursor/RULES.md",
+      "mcp_file": "~/.cursor/mcp.json",
+      "mcp_key": "mcpServers"
+    }
+  ]
+}
+```
 
 ---
 
@@ -82,15 +103,17 @@ skillhearth install-systemd
 | Command | What it does |
 | --- | --- |
 | `skillhearth init [--dir PATH] [--from-hermes]` | Initialize a canonical `~/.skillhearth/` home directory (optionally seeding from `~/.hermes/`) |
-| `skillhearth status` | Read-only snapshot: detected harnesses, rule drift, skill counts, context-budget token estimate, filters, and MCP status |
-| `skillhearth sync [--dry-run]` | Sync rules, skill symlinks, and canonical MCP servers across all detected harnesses |
-| `skillhearth audit [--json]` | Scan active `SKILL.md` files for hidden Unicode, prompt injection, pipe-to-shell, secret-path refs, and duplicate names |
+| `skillhearth status [--json]` | Read-only snapshot: detected harnesses, rule drift, skill counts, context-budget token estimate, filters, and MCP status |
+| `skillhearth sync [--dry-run] [--json]` | Sync rules, skill symlinks, and canonical MCP servers across all detected + custom harnesses |
+| `skillhearth watch [--debounce-ms 300] [--dry-run]` | Cross-platform live file watcher daemon |
+| `skillhearth audit [--json]` | Parallel scan of active `SKILL.md` files for hidden Unicode, prompt injection, pipe-to-shell, secret-path refs, and duplicate names |
 | `skillhearth init-mcp` | Create a starter canonical `mcp.json` |
 | `skillhearth init-filters` | Create a starter `sync-filters.json` for per-harness `exclude` / `include_only` rules |
-| `skillhearth init-config` | Create a starter `config.json` to customize shared folders and extra standing rules |
-| `skillhearth install-systemd [--dry-run]` | Generate and enable `systemd --user` `.path` + `.service` units for live auto-sync |
-| `skillhearth sessions recent [--source ...] [--project ...]` | List recent chats across Hermes, T3 Code, Claude, Codex, and OpenCode |
-| `skillhearth sessions search <query>` | Search titles and messages across all 5 harnesses (read-only) |
+| `skillhearth init-config` | Create a starter `config.json` for shared folders, extra rules, and custom harnesses |
+| `skillhearth install-systemd [--dry-run]` | Generate and enable Linux `systemd --user` `.path` + `.service` units |
+| `skillhearth install-launchd [--dry-run]` | Generate and load a macOS `LaunchAgent` watcher plist |
+| `skillhearth sessions recent [--source ...] [--project ...] [--json]` | List recent chats across Hermes, T3 Code, Claude, Codex, and OpenCode |
+| `skillhearth sessions search <query> [--source ...] [--json]` | Search titles and messages across all 5 harnesses (read-only, parallel) |
 | `skillhearth sessions read <id>` | Read a session transcript by full ID or prefix |
 | `skillhearth sessions export <id> [--tail 12] [--out file.md]` | Export a compact, token-stripped markdown handoff brief |
 
@@ -101,12 +124,12 @@ skillhearth install-systemd
 | Feature | SkillHearth | [Skillshare](https://github.com/runkids/skillshare) | [Rulesync](https://github.com/dyoshikawa/rulesync) |
 | --- | --- | --- | --- |
 | Hermes first-class (`SOUL`/`USER`/`MEMORY`, skills, `state.db`) | Yes | No | No |
-| Live background auto-sync (`systemd`) | Yes | Manual CLI | Manual CLI |
-| Rules + skills + MCP sync | Yes (non-destructive) | Yes (symlinks) | Yes (generated files) |
+| Live background auto-sync (`watch` / `systemd` / `launchd`) | Yes | Manual CLI | Manual CLI |
+| Rules + skills + MCP sync (+ custom harnesses via JSON) | Yes (non-destructive) | Yes (symlinks) | Yes (generated files) |
 | Skill context-budget & security audit | Yes | Yes | No |
 | Per-harness skill filtering | Yes | Yes | Selective targets |
 | Cross-harness session search/read/export (read-only) | Yes (5 harnesses, `?mode=ro`) | No | No |
-| Runtime | Pure Python 3.11+ (zero deps) | Go binary / Desktop App | Node.js / single binary |
+| Runtime | Single Rust binary (~5 MB) | Go binary / Desktop App | Node.js / single binary |
 
 ---
 
