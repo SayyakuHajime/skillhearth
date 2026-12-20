@@ -200,7 +200,8 @@ fn test_budget_and_security_audit() {
 #[test]
 fn test_default_skillhearth_home_and_hermes_target() {
     let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
+    let root_buf = tmp.path().canonicalize().unwrap();
+    let root = root_buf.as_path();
 
     let fresh = HearthPaths::from_env_map(Some(root), None);
     assert_eq!(fresh.source_dir, root.join(".skillhearth"));
@@ -244,7 +245,8 @@ fn test_default_skillhearth_home_and_hermes_target() {
 #[test]
 fn test_cli_init_from_hermes() {
     let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
+    let root_buf = tmp.path().canonicalize().unwrap();
+    let root = root_buf.as_path();
     fs::create_dir_all(root.join(".hermes/memories")).unwrap();
     fs::write(root.join(".hermes/SOUL.md"), "My Hermes soul.").unwrap();
     fs::write(root.join(".hermes/memories/USER.md"), "My user notes.").unwrap();

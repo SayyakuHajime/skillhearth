@@ -50,10 +50,13 @@ So I built **SkillHearth** — a single, fast **Rust** binary (~5 MB, zero runti
 ## Quick Start
 
 ```bash
-# Install with Cargo
-cargo install --git https://github.com/SayyakuHajime/skillhearth
+# Install from crates.io
+cargo install skillhearth
 
-# Or build locally from a clone
+# Or download a prebuilt binary from GitHub Releases
+# https://github.com/SayyakuHajime/skillhearth/releases
+
+# Or build locally from source
 git clone https://github.com/SayyakuHajime/skillhearth.git
 cd skillhearth
 cargo install --path .
