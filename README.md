@@ -1,5 +1,12 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="SkillHearth" width="100%" />
+  <img src="assets/logo.svg" alt="SkillHearth — Cross-harness AI agent skills, memory, MCP sync, audit, and read-only session bridge" width="100%" />
+</p>
+
+<h1 align="center">SkillHearth</h1>
+
+<p align="center">
+  <strong>One canonical skill hearth for all your AI coding agents.</strong><br />
+  Fast Rust CLI to live-sync skills, memory (<code>SOUL.md</code> / <code>USER.md</code> / <code>MEMORY.md</code>), and MCP servers across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode — with security auditing and read-only session search.
 </p>
 
 <p align="center">
@@ -23,7 +30,7 @@ Every time I switched tools, two things broke:
 
 I looked at existing sync tools, and they either ignored Hermes completely, required running a manual sync command every time, or didn't bridge past sessions across harnesses without risking live app databases.
 
-So I built **SkillHearth** — a single, fast **Rust** binary (~5 MB, zero runtime dependencies) that keeps one canonical hearth (`~/.skillhearth/`, or `~/.hermes/` if you already live there) synced across all your AI coding harnesses, with live watching, a skill context-budget & security audit, and a read-only cross-harness session bridge.
+So I built **SkillHearth** — a single, fast **Rust** binary (~5 MB, zero runtime dependencies) that acts as the living **heart** of your AI coding setup: one canonical **skill hearth** (`~/.skillhearth/`, or `~/.hermes/` if you already live there) synced across all your AI coding harnesses, with live watching, a skill context-budget & security audit, and a read-only cross-harness session bridge.
 
 ---
 

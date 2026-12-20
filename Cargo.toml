@@ -2,9 +2,12 @@
 name = "skillhearth"
 version = "0.1.0"
 edition = "2024"
-description = "Local sync, audit, and read-only session bridge for Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode."
+description = "Fast Rust CLI to sync AI agent skills, memory & MCP across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode — with security audit & session search."
 license = "MIT"
 repository = "https://github.com/SayyakuHajime/skillhearth"
+readme = "README.md"
+keywords = ["ai-agents", "skills", "mcp", "cli", "sync"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 chrono = "0.4"
