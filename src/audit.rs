@@ -161,7 +161,7 @@ pub fn estimate_skill_budget(items: &[SkillItem], max_desc_chars: usize) -> Skil
         .filter(|it| it.desc.chars().count() > max_desc_chars)
         .cloned()
         .collect();
-    oversized.sort_by(|a, b| b.desc.chars().count().cmp(&a.desc.chars().count()));
+    oversized.sort_by_key(|a| std::cmp::Reverse(a.desc.chars().count()));
     let missing_desc: Vec<SkillItem> = items
         .iter()
         .filter(|it| it.desc.is_empty())

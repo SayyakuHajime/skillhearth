@@ -138,7 +138,7 @@ fn pick_ts(a: TsVal, b: TsVal) -> TsVal {
     match a {
         TsVal::None => b,
         TsVal::Str(ref s) if s.is_empty() => b,
-        TsVal::Num(n) if n == 0.0 => b,
+        TsVal::Num(0.0) => b,
         other => other,
     }
 }
