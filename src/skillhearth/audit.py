@@ -52,7 +52,7 @@ def collect_skills_inventory(paths: HearthPaths) -> tuple[list[dict], list[tuple
     items = []
     if paths.skills_dir.exists():
         for smd in sorted(paths.skills_dir.rglob("SKILL.md")):
-            if ".archive" in smd.parts or "t3-shared" in smd.parts:
+            if ".archive" in smd.parts or "t3-shared" in smd.parts or "shared" in smd.parts:
                 continue
             sdir = smd.parent
             seen_names.setdefault(sdir.name, []).append(sdir)

@@ -28,6 +28,7 @@ def cmd_status(paths: HearthPaths) -> None:
     print("=== Harness Detection ===")
     harnesses = {
         "source": paths.source_dir,
+        "hermes": paths.hermes_dir,
         "t3": paths.t3_dir,
         "claude": paths.claude_dir,
         "gemini": paths.gemini_dir,
@@ -35,7 +36,8 @@ def cmd_status(paths: HearthPaths) -> None:
         "opencode": paths.opencode_config_dir,
     }
     for name, path in harnesses.items():
-        print(f"  {name:10s}: {'present' if path.exists() else 'missing'} ({path})")
+        suffix = " (canonical source)" if name == "hermes" and paths.is_hermes_source else ""
+        print(f"  {name:10s}: {'present' if path.exists() else 'missing'} ({path}){suffix}")
 
     print("\n=== Rules Sync ===")
     if paths.claude_md.exists():
@@ -56,6 +58,11 @@ def cmd_status(paths: HearthPaths) -> None:
         updated = compute_updated_rule_text(current, block)
         st = "in-sync" if updated == current else ("missing" if not path.exists() else "drifted")
         print(f"  {name:10s}: {st} ({path})")
+
+    if not paths.is_hermes_source and paths.hermes_dir.exists():
+        from .sync import sync_hermes_memory
+        hst = "drifted" if sync_hermes_memory(paths, dry_run=True) else "in-sync"
+        print(f"  {'hermes':10s}: {hst} ({paths.hermes_dir})")
 
     print("\n=== Skills Symlinks ===")
     skill_preview = sync_skills(paths, dry_run=True)
@@ -176,6 +183,68 @@ def cmd_init_file(path: Path, payload: dict, hint: str) -> None:
     print(f"Created {path} ({hint}).")
 
 
+def cmd_init_hearth(base_paths: HearthPaths, target_dir: Path | None, from_hermes: bool) -> None:
+    import shutil
+
+    target = (target_dir or (base_paths.home / ".skillhearth")).expanduser()
+    env = {"SKILLHEARTH_HOME": str(target), "HERMES_HOME": str(base_paths.hermes_dir)}
+    paths = HearthPaths.from_env(home=base_paths.home, env=env)
+
+    created: list[str] = []
+    seeded: list[str] = []
+
+    for d in (paths.source_dir, paths.source_dir / "memories", paths.skills_dir):
+        if not d.exists():
+            d.mkdir(parents=True, exist_ok=True)
+            created.append(str(d))
+
+    seed_map = [
+        (paths.soul_md, base_paths.hermes_dir / "SOUL.md", "# Communication & Working Style\n\nBe direct, concise, and evidence-grounded.\n"),
+        (paths.user_md, base_paths.hermes_dir / "memories" / "USER.md", "- Add durable user preferences here.\n"),
+        (paths.memory_md, base_paths.hermes_dir / "memories" / "MEMORY.md", "- Add standing technical facts and environment notes here.\n"),
+    ]
+    for dst, hermes_src, default_text in seed_map:
+        if dst.exists():
+            continue
+        if from_hermes and hermes_src.exists():
+            shutil.copy2(hermes_src, dst)
+            seeded.append(dst.name)
+        else:
+            dst.write_text(default_text, encoding="utf-8")
+            created.append(str(dst))
+
+    json_defaults = [
+        (paths.mcp_file, base_paths.hermes_dir / "mcp.json", {"mcpServers": {}}),
+        (
+            paths.filters_file,
+            base_paths.hermes_dir / "sync-filters.json",
+            {"exclude": {"codex": [], "opencode": [], "claude": [], "gemini": [], "hermes": []}, "include_only": {}},
+        ),
+        (
+            paths.config_file,
+            base_paths.hermes_dir / "skillhearth.json",
+            {"shared_folders": ["`~/projects`: code workspaces"], "extra_rules": []},
+        ),
+    ]
+    for dst, hermes_src, default_obj in json_defaults:
+        if dst.exists():
+            continue
+        if from_hermes and hermes_src.exists():
+            shutil.copy2(hermes_src, dst)
+            seeded.append(dst.name)
+        else:
+            dst.write_text(json.dumps(default_obj, indent=2) + "\n", encoding="utf-8")
+            created.append(str(dst))
+
+    print(f"Initialized SkillHearth home at {paths.source_dir}")
+    if seeded:
+        print(f"  seeded from {base_paths.hermes_dir}: {', '.join(seeded)}")
+    if created:
+        print(f"  created {len(created)} item(s)")
+    if not created and not seeded:
+        print("  already initialized (no files overwritten)")
+
+
 def main(argv: list[str] | None = None) -> None:
     paths = HearthPaths.from_env()
     p = argparse.ArgumentParser(
@@ -194,9 +263,13 @@ def main(argv: list[str] | None = None) -> None:
     p_aud = sub.add_parser("audit", help="Scan active SKILL.md files for security issues & duplicates")
     p_aud.add_argument("--json", action="store_true", help="Output audit results as JSON")
 
+    p_init = sub.add_parser("init", help="Initialize a canonical ~/.skillhearth home directory")
+    p_init.add_argument("--dir", default=None, help="Target directory (defaults to ~/.skillhearth)")
+    p_init.add_argument("--from-hermes", action="store_true", help="Copy existing SOUL/USER/MEMORY/MCP files from ~/.hermes")
+
     sub.add_parser("init-mcp", help="Create starter canonical mcp.json")
     sub.add_parser("init-filters", help="Create starter per-harness sync-filters.json")
-    sub.add_parser("init-config", help="Create starter skillhearth.json for shared folders & extra rules")
+    sub.add_parser("init-config", help="Create starter config.json for shared folders & extra rules")
 
     p_sysd = sub.add_parser("install-systemd", help="Install Linux systemd --user watcher units")
     p_sysd.add_argument("--dry-run", action="store_true", help="Print unit files without installing")
@@ -231,6 +304,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "status":
         cmd_status(paths)
+    elif args.cmd == "init":
+        cmd_init_hearth(paths, Path(args.dir) if args.dir else None, from_hermes=bool(args.from_hermes))
     elif args.cmd == "audit":
         cmd_audit(paths, as_json=bool(args.json))
     elif args.cmd == "init-mcp":

@@ -12,6 +12,7 @@ from pathlib import Path
 class HearthPaths:
     home: Path
     source_dir: Path
+    hermes_dir: Path
     soul_md: Path
     user_md: Path
     memory_md: Path
@@ -33,11 +34,19 @@ class HearthPaths:
     def from_env(cls, home: Path | None = None, env: dict[str, str] | None = None) -> "HearthPaths":
         e = env if env is not None else ({} if home is not None else os.environ)
         h = (home or Path(os.path.expanduser("~"))).resolve()
-        source = Path(
-            e.get("SKILLHEARTH_HOME")
-            or e.get("HERMES_HOME")
-            or (h / ".hermes")
-        ).expanduser()
+        skillhearth_default = h / ".skillhearth"
+        hermes = Path(e.get("HERMES_HOME") or (h / ".hermes")).expanduser()
+
+        if e.get("SKILLHEARTH_HOME"):
+            source = Path(e["SKILLHEARTH_HOME"]).expanduser()
+        elif skillhearth_default.exists():
+            source = skillhearth_default
+        elif e.get("HERMES_HOME") or hermes.exists():
+            # Backwards-compatible fallback for existing Hermes setups without ~/.skillhearth yet
+            source = hermes
+        else:
+            source = skillhearth_default
+
         claude = Path(e.get("CLAUDE_CONFIG_DIR") or (h / ".claude")).expanduser()
         codex = Path(e.get("CODEX_HOME") or (h / ".codex")).expanduser()
         gemini = Path(e.get("GEMINI_HOME") or (h / ".gemini")).expanduser()
@@ -49,18 +58,36 @@ class HearthPaths:
         ).expanduser()
         t3 = Path(e.get("T3CODE_HOME") or (h / ".t3")).expanduser()
 
+        using_hermes_as_source = source.resolve() == hermes.resolve()
+        shared_dir = (
+            source / "skills" / "t3-shared"
+            if using_hermes_as_source or (source / "skills" / "t3-shared").exists()
+            else source / "skills" / "shared"
+        )
+        config_file = (
+            source / "skillhearth.json"
+            if using_hermes_as_source or (not (source / "config.json").exists() and (source / "skillhearth.json").exists())
+            else source / "config.json"
+        )
+        state_file = (
+            source / ".t3-sync-state.json"
+            if using_hermes_as_source or (not (source / "state.json").exists() and (source / ".t3-sync-state.json").exists())
+            else source / "state.json"
+        )
+
         return cls(
             home=h,
             source_dir=source,
+            hermes_dir=hermes,
             soul_md=source / "SOUL.md",
             user_md=source / "memories" / "USER.md",
             memory_md=source / "memories" / "MEMORY.md",
             skills_dir=source / "skills",
-            shared_skills_dir=source / "skills" / "t3-shared",
+            shared_skills_dir=shared_dir,
             mcp_file=source / "mcp.json",
             filters_file=source / "sync-filters.json",
-            config_file=source / "skillhearth.json",
-            state_file=source / ".t3-sync-state.json",
+            config_file=config_file,
+            state_file=state_file,
             claude_dir=claude,
             claude_json=h / ".claude.json",
             gemini_dir=gemini,
@@ -70,13 +97,20 @@ class HearthPaths:
             t3_dir=t3,
         )
 
+    @property
+    def is_hermes_source(self) -> bool:
+        return self.source_dir.resolve() == self.hermes_dir.resolve()
+
     def provider_skill_dirs(self) -> dict[str, tuple[Path, Path]]:
-        return {
+        dirs: dict[str, tuple[Path, Path]] = {
             "claude": (self.claude_dir, self.claude_dir / "skills"),
             "gemini": (self.gemini_dir, self.gemini_dir / "config" / "skills"),
             "codex": (self.codex_dir, self.codex_dir / "skills"),
             "opencode": (self.opencode_config_dir, self.opencode_config_dir / "skills"),
         }
+        if not self.is_hermes_source:
+            dirs["hermes"] = (self.hermes_dir, self.hermes_dir / "skills")
+        return dirs
 
     def sync_rule_targets(self) -> list[tuple[str, Path, Path, str]]:
         return [
@@ -96,11 +130,11 @@ class HearthPaths:
 
     @property
     def hermes_db(self) -> Path:
-        return self.source_dir / "state.db"
+        return self.hermes_dir / "state.db"
 
     @property
     def hermes_projects_db(self) -> Path:
-        return self.source_dir / "projects.db"
+        return self.hermes_dir / "projects.db"
 
     @property
     def t3_db(self) -> Path:
@@ -116,7 +150,7 @@ class HearthPaths:
 
 
 def load_user_config(paths: HearthPaths) -> dict:
-    """Load optional ~/.hermes/skillhearth.json for custom shared folders and extra rules."""
+    """Load optional config.json (or legacy skillhearth.json) for custom shared folders and extra rules."""
     defaults = {
         "shared_folders": [],
         "extra_rules": [],

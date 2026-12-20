@@ -137,3 +137,58 @@ def test_budget_and_security_audit(tmp_path: Path):
     findings = audit_skills(paths)
     rules = {f["rule"] for f in findings}
     assert {"pipe-to-shell", "prompt-injection", "hidden-unicode"}.issubset(rules)
+
+
+def test_default_skillhearth_home_and_hermes_target(tmp_path: Path):
+    # Fresh home -> defaults to ~/.skillhearth
+    fresh = HearthPaths.from_env(home=tmp_path)
+    assert fresh.source_dir == tmp_path / ".skillhearth"
+    assert fresh.hermes_dir == tmp_path / ".hermes"
+    assert fresh.hermes_db == tmp_path / ".hermes" / "state.db"
+    assert fresh.config_file == tmp_path / ".skillhearth" / "config.json"
+    assert fresh.state_file == tmp_path / ".skillhearth" / "state.json"
+
+    # Existing ~/.hermes without ~/.skillhearth -> backwards-compatible fallback to ~/.hermes
+    (tmp_path / ".hermes").mkdir()
+    fallback = HearthPaths.from_env(home=tmp_path)
+    assert fallback.source_dir == tmp_path / ".hermes"
+    assert fallback.is_hermes_source
+    assert "hermes" not in fallback.provider_skill_dirs()
+
+    # Once ~/.skillhearth exists, it becomes canonical and Hermes becomes a synced peer target
+    (tmp_path / ".skillhearth" / "memories").mkdir(parents=True)
+    (tmp_path / ".skillhearth" / "skills").mkdir(parents=True)
+    (tmp_path / ".skillhearth" / "SOUL.md").write_text("Be direct.", encoding="utf-8")
+    (tmp_path / ".skillhearth" / "memories" / "USER.md").write_text("Prefers uv.", encoding="utf-8")
+    add_skill(tmp_path / ".skillhearth" / "skills", "coding/demo-skill", "Demo skill")
+
+    separate = HearthPaths.from_env(home=tmp_path)
+    assert separate.source_dir == tmp_path / ".skillhearth"
+    assert not separate.is_hermes_source
+    assert "hermes" in separate.provider_skill_dirs()
+    assert separate.hermes_db == tmp_path / ".hermes" / "state.db"
+
+    res = run_sync(separate, dry_run=False)
+    assert "hermes" in res["rules_updated"]
+    assert (tmp_path / ".hermes" / "SOUL.md").is_symlink()
+    assert (tmp_path / ".hermes" / "memories" / "USER.md").is_symlink()
+    assert (tmp_path / ".hermes" / "skills" / "demo-skill").is_symlink()
+
+
+def test_cli_init_from_hermes(tmp_path: Path):
+    from skillhearth.cli import cmd_init_hearth
+
+    # Seed an existing ~/.hermes
+    (tmp_path / ".hermes" / "memories").mkdir(parents=True)
+    (tmp_path / ".hermes" / "SOUL.md").write_text("My Hermes soul.", encoding="utf-8")
+    (tmp_path / ".hermes" / "memories" / "USER.md").write_text("My user notes.", encoding="utf-8")
+
+    base = HearthPaths.from_env(home=tmp_path)
+    cmd_init_hearth(base, target_dir=None, from_hermes=True)
+
+    sh = tmp_path / ".skillhearth"
+    assert (sh / "SOUL.md").read_text(encoding="utf-8") == "My Hermes soul."
+    assert (sh / "memories" / "USER.md").read_text(encoding="utf-8") == "My user notes."
+    assert (sh / "mcp.json").exists()
+    assert (sh / "sync-filters.json").exists()
+    assert (sh / "config.json").exists()

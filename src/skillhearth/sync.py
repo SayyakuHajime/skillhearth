@@ -196,11 +196,11 @@ def sync_skills(paths: HearthPaths, dry_run: bool) -> dict:
                 if not dry_run:
                     item.unlink()
 
-    # 2. Collect native source active skills (excluding .archive and t3-shared)
+    # 2. Collect native source active skills (excluding .archive, shared, and t3-shared)
     source_active: dict[str, Path] = {}
     if paths.skills_dir.exists():
         for skill_md in sorted(paths.skills_dir.rglob("SKILL.md")):
-            if ".archive" in skill_md.parts or "t3-shared" in skill_md.parts:
+            if ".archive" in skill_md.parts or "t3-shared" in skill_md.parts or "shared" in skill_md.parts:
                 continue
             skill_dir = skill_md.parent
             source_active.setdefault(skill_dir.name, skill_dir)
@@ -543,6 +543,40 @@ def sync_mcp(paths: HearthPaths, dry_run: bool) -> dict:
     return {"enabled": True, "updated": updated, "notes": notes}
 
 
+def sync_hermes_memory(paths: HearthPaths, dry_run: bool) -> bool:
+    """When ~/.skillhearth is canonical and ~/.hermes exists separately, sync SOUL/USER/MEMORY to Hermes."""
+    if paths.is_hermes_source or not paths.hermes_dir.exists():
+        return False
+    pairs = [
+        (paths.soul_md, paths.hermes_dir / "SOUL.md"),
+        (paths.user_md, paths.hermes_dir / "memories" / "USER.md"),
+        (paths.memory_md, paths.hermes_dir / "memories" / "MEMORY.md"),
+    ]
+    changed = False
+    for src, dst in pairs:
+        if not src.exists():
+            continue
+        if dst.is_symlink():
+            try:
+                if dst.resolve() == src.resolve():
+                    continue
+            except Exception:
+                pass
+        if not dst.exists() and not dst.is_symlink():
+            changed = True
+            if not dry_run:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(src, dst)
+        elif dst.exists():
+            src_txt = src.read_text(encoding="utf-8")
+            dst_txt = dst.read_text(encoding="utf-8")
+            if src_txt != dst_txt:
+                changed = True
+                if not dry_run:
+                    dst.write_text(src_txt, encoding="utf-8")
+    return changed
+
+
 def run_sync(paths: HearthPaths, dry_run: bool = False) -> dict:
     updated_rules = []
     for name, root, path, label in paths.sync_rule_targets():
@@ -551,6 +585,9 @@ def run_sync(paths: HearthPaths, dry_run: bool = False) -> dict:
         block = build_sync_block(paths, label)
         if sync_rule_file(path, block, dry_run=dry_run):
             updated_rules.append(name)
+
+    if sync_hermes_memory(paths, dry_run=dry_run):
+        updated_rules.append("hermes")
 
     skill_stats = sync_skills(paths, dry_run=dry_run)
     mcp_stats = sync_mcp(paths, dry_run=dry_run)

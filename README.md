@@ -23,7 +23,7 @@ Every time I switched tools, two things broke:
 
 I looked at existing sync tools, and they either ignored Hermes completely, required running a manual sync command every time, or didn't bridge past sessions across harnesses without risking live app databases.
 
-So I wrote a small Python script + a `systemd` path watcher to keep `~/.hermes/` as my single source of truth. Over time I added a read-only session bridge across all five harnesses, a token-stripped handoff exporter, non-destructive MCP sync, per-harness skill filtering, a skill context-budget check, and a static security audit. That script grew into **SkillHearth**.
+So I wrote a small Python script + a `systemd` path watcher to keep one canonical hearth (`~/.skillhearth/`, or `~/.hermes/` if you already live there) as my single source of truth. Over time I added a read-only session bridge across all five harnesses, a token-stripped handoff exporter, non-destructive MCP sync, per-harness skill filtering, a skill context-budget check, and a static security audit. That script grew into **SkillHearth**.
 
 ---
 
@@ -52,6 +52,13 @@ cd skillhearth
 uv tool install --editable .
 ```
 
+Initialize your canonical `~/.skillhearth/` home (or seed it from an existing `~/.hermes/`):
+
+```bash
+skillhearth init               # fresh ~/.skillhearth/
+skillhearth init --from-hermes # copy SOUL/USER/MEMORY/MCP from ~/.hermes/
+```
+
 Check what SkillHearth detects on your machine (read-only):
 
 ```bash
@@ -66,7 +73,7 @@ skillhearth sync
 skillhearth install-systemd
 ```
 
-> By default, SkillHearth uses `~/.hermes` as its canonical source directory. Override it anytime with `SKILLHEARTH_HOME=/path/to/your/hearth`.
+> **Canonical home resolution:** `SKILLHEARTH_HOME` → `~/.skillhearth/` (default) → `~/.hermes/` (automatic backwards-compatible fallback if `~/.skillhearth/` doesn't exist yet and `~/.hermes/` does). When `~/.skillhearth/` is active, Hermes is synced as a first-class target alongside Claude, Codex, Gemini, and OpenCode.
 
 ---
 
@@ -74,12 +81,13 @@ skillhearth install-systemd
 
 | Command | What it does |
 | --- | --- |
+| `skillhearth init [--dir PATH] [--from-hermes]` | Initialize a canonical `~/.skillhearth/` home directory (optionally seeding from `~/.hermes/`) |
 | `skillhearth status` | Read-only snapshot: detected harnesses, rule drift, skill counts, context-budget token estimate, filters, and MCP status |
 | `skillhearth sync [--dry-run]` | Sync rules, skill symlinks, and canonical MCP servers across all detected harnesses |
 | `skillhearth audit [--json]` | Scan active `SKILL.md` files for hidden Unicode, prompt injection, pipe-to-shell, secret-path refs, and duplicate names |
 | `skillhearth init-mcp` | Create a starter canonical `mcp.json` |
 | `skillhearth init-filters` | Create a starter `sync-filters.json` for per-harness `exclude` / `include_only` rules |
-| `skillhearth init-config` | Create a starter `skillhearth.json` to customize shared folders and extra standing rules |
+| `skillhearth init-config` | Create a starter `config.json` to customize shared folders and extra standing rules |
 | `skillhearth install-systemd [--dry-run]` | Generate and enable `systemd --user` `.path` + `.service` units for live auto-sync |
 | `skillhearth sessions recent [--source ...] [--project ...]` | List recent chats across Hermes, T3 Code, Claude, Codex, and OpenCode |
 | `skillhearth sessions search <query>` | Search titles and messages across all 5 harnesses (read-only) |
