@@ -1,20 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 210" width="880" height="210" role="img" aria-label="SkillHearth logo: one central hearth syncing six AI coding harnesses">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 210" width="880" height="210" role="img" aria-label="SkillHearth logo: heart with inner flame inside a hearth padlock radiating sync warmth waves">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#121110"/>
-      <stop offset="100%" stop-color="#1C1916"/>
+      <stop offset="100%" stop-color="#1D1916"/>
     </linearGradient>
     <linearGradient id="ember" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#D4551E"/>
-      <stop offset="55%" stop-color="#F08A30"/>
-      <stop offset="100%" stop-color="#F8C862"/>
+      <stop offset="0%" stop-color="#D44D1C"/>
+      <stop offset="52%" stop-color="#F08A30"/>
+      <stop offset="100%" stop-color="#F9CD66"/>
     </linearGradient>
-    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#5C5347"/>
-      <stop offset="100%" stop-color="#2E2923"/>
+    <linearGradient id="metal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EFE9DF"/>
+      <stop offset="100%" stop-color="#B0A698"/>
     </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#F08A30" stop-opacity="0.24"/>
+    <radialGradient id="glow" cx="50%" cy="54%" r="50%">
+      <stop offset="0%" stop-color="#F08A30" stop-opacity="0.26"/>
       <stop offset="100%" stop-color="#F08A30" stop-opacity="0"/>
     </radialGradient>
   </defs>
@@ -22,62 +22,81 @@
   <!-- Banner Frame -->
   <rect x="2" y="2" width="876" height="206" rx="18" fill="url(#bg)" stroke="#2F2A24" stroke-width="2"/>
 
-  <!-- Emblem: One Hearth Hub syncing 6 Agent Nodes -->
-  <g transform="translate(118, 105)">
-    <!-- Soft warm hearth halo -->
-    <circle cx="0" cy="0" r="76" fill="url(#glow)"/>
+  <!-- Emblem: Heart + Inner Flame inside Hearth-Padlock with Radiant Sync Waves -->
+  <g transform="translate(118, 108)">
+    <!-- Warm hearth aura -->
+    <circle cx="0" cy="4" r="78" fill="url(#glow)"/>
 
-    <!-- Outer sync orbit ring (dashed to represent read-only bridge & live symlinks) -->
-    <circle cx="0" cy="0" r="64" fill="none" stroke="url(#ring)" stroke-width="1.5" stroke-dasharray="4 5"/>
+    <!-- Radiant warmth / live-broadcast waves (no arrows, infinitely extensible) -->
+    <!-- Inner wave pair -->
+    <path d="M -46 -18 A 54 54 0 0 0 -46 34" fill="none" stroke="#F08A30" stroke-width="2.6" stroke-linecap="round" opacity="0.72"/>
+    <path d="M 46 -18 A 54 54 0 0 1 46 34" fill="none" stroke="#F08A30" stroke-width="2.6" stroke-linecap="round" opacity="0.72"/>
+    <!-- Middle wave pair -->
+    <path d="M -56 -28 A 68 68 0 0 0 -56 44" fill="none" stroke="#F9CD66" stroke-width="2" stroke-linecap="round" opacity="0.42"/>
+    <path d="M 56 -28 A 68 68 0 0 1 56 44" fill="none" stroke="#F9CD66" stroke-width="2" stroke-linecap="round" opacity="0.42"/>
+    <!-- Outer faint wave pair -->
+    <path d="M -66 -37 A 82 82 0 0 0 -66 53" fill="none" stroke="#D44D1C" stroke-width="1.5" stroke-linecap="round" opacity="0.24"/>
+    <path d="M 66 -37 A 82 82 0 0 1 66 53" fill="none" stroke="#D44D1C" stroke-width="1.5" stroke-linecap="round" opacity="0.24"/>
 
-    <!-- Six spoke conduits from central hearth to the 6 harnesses (hexagonal symmetry) -->
-    <g stroke="#F08A30" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round">
-      <line x1="0" y1="-26" x2="0" y2="-56"/>
-      <line x1="22.5" y1="-13" x2="48.5" y2="-28"/>
-      <line x1="22.5" y1="13" x2="48.5" y2="28"/>
-      <line x1="0" y1="26" x2="0" y2="56"/>
-      <line x1="-22.5" y1="13" x2="-48.5" y2="28"/>
-      <line x1="-22.5" y1="-13" x2="-48.5" y2="-28"/>
-    </g>
+    <!-- Hearth Arch / Padlock Shackle -->
+    <path d="M -21 -14 V -27 A 21 21 0 0 1 21 -27 V -14"
+          fill="none" stroke="url(#metal)" stroke-width="6.5" stroke-linecap="round"/>
 
-    <!-- Six harness nodes around the hearth (Hermes, T3, Claude, Codex, Gemini, OpenCode) -->
-    <g>
-      <circle cx="0" cy="-64" r="6.5" fill="#181512" stroke="#F8C862" stroke-width="2.2"/>
-      <circle cx="55.4" cy="-32" r="6.5" fill="#181512" stroke="#F08A30" stroke-width="2.2"/>
-      <circle cx="55.4" cy="32" r="6.5" fill="#181512" stroke="#D4551E" stroke-width="2.2"/>
-      <circle cx="0" cy="64" r="6.5" fill="#181512" stroke="#F08A30" stroke-width="2.2"/>
-      <circle cx="-55.4" cy="32" r="6.5" fill="#181512" stroke="#D4551E" stroke-width="2.2"/>
-      <circle cx="-55.4" cy="-32" r="6.5" fill="#181512" stroke="#F8C862" stroke-width="2.2"/>
-    </g>
+    <!-- Padlock Body / Hearth Keystone -->
+    <rect x="-36" y="-14" width="72" height="58" rx="15"
+          fill="#191613" stroke="url(#metal)" stroke-width="3"/>
 
-    <!-- Central Hearth Keystone (hexagonal stone frame holding the canonical source) -->
-    <polygon points="0,-32 27.7,-16 27.7,16 0,32 -27.7,16 -27.7,-16"
-             fill="#1A1714" stroke="#E7E0D5" stroke-width="2.5" stroke-linejoin="round"/>
-
-    <!-- Inner Ember Spark (the living source of truth: SOUL + MEMORY + SKILLS + MCP) -->
-    <path d="M0,-18 C6,-9 12,-3 12,5 C12,12 6.8,17 0,17 C-6.8,17 -12,12 -12,5 C-12,-1 -8,-6 -5,-10 C-4.5,-5 -2,-3 -1,-3 C-2.5,-9 -1.5,-14 0,-18 Z"
+    <!-- Outer Heart (warm ember gradient) -->
+    <path d="M 0 34
+             C -13.5 25, -22 16, -22 7
+             C -22 -0.5, -16 -5.5, -9.2 -4
+             C -5.2 -3, -2.2 -0.2, 0 3.2
+             C 2.2 -0.2, 5.2 -3, 9.2 -4
+             C 16 -5.5, 22 -0.5, 22 7
+             C 22 16, 13.5 25, 0 34 Z"
           fill="url(#ember)"/>
-    <circle cx="0" cy="7.5" r="3.6" fill="#FFF4DC"/>
+
+    <!-- Inner Rising Flame Core -->
+    <path d="M 0 2.5
+             C 5 9, 9.5 13.5, 9.5 19
+             C 9.5 24.5, 5.3 28.5, 0 28.5
+             C -5.3 28.5, -9.5 24.5, -9.5 19
+             C -9.5 15, -7 11.5, -4.5 9
+             C -4.2 12, -2.2 13.5, -1.2 13.5
+             C -2.5 9.5, -1.5 5.5, 0 2.5 Z"
+          fill="#FFF4DC"/>
+
+    <!-- Inner Ember Tear -->
+    <path d="M 0 16.5 C 2.4 19, 3.8 21, 3.8 23.2 C 3.8 25.3, 2.1 27, 0 27 C -2.1 27, -3.8 25.3, -3.8 23.2 C -3.8 21, -2.4 19, 0 16.5 Z"
+          fill="#F08A30"/>
   </g>
 
   <!-- Wordmark -->
-  <text x="228" y="96"
+  <text x="232" y="92"
         font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif"
         font-size="56" font-weight="700" letter-spacing="-1.5" fill="#F6F2EA">
     skill<tspan fill="url(#ember)">hearth</tspan>
   </text>
 
   <!-- Primary Tagline -->
-  <text x="230" y="128"
+  <text x="234" y="126"
         font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif"
         font-size="16" font-weight="500" fill="#CFC7BC">
-    One canonical hearth for your AI coding harnesses
+    One canonical hearth for all your AI coding harnesses
   </text>
 
-  <!-- Harness Pill Strip -->
-  <text x="230" y="158"
-        font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-        font-size="13.5" fill="#9E9589" letter-spacing="0.3">
-    ~/.skillhearth  →  hermes · t3 · claude · codex · gemini · opencode
-  </text>
+  <!-- Minimal Path Pill + Clean Descriptor (no interpuncts) -->
+  <g transform="translate(234, 144)">
+    <rect x="0" y="0" width="136" height="24" rx="6" fill="#24201B" stroke="#3D362E" stroke-width="1"/>
+    <text x="68" y="16" text-anchor="middle"
+          font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+          font-size="12.5" fill="#F0B562">
+      ~/.skillhearth
+    </text>
+    <text x="150" y="16"
+          font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif"
+          font-size="13.5" fill="#9E9589">
+      Live sync, audits, and read-only session search
+    </text>
+  </g>
 </svg>
