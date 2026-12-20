@@ -211,8 +211,10 @@ fn audit_matchers() -> &'static AuditMatchers {
                 Regex::new(r"(?i)base64\s+(-d|--decode)\s*\|\s*(ba)?sh\b").unwrap(),
             ),
         ],
-        guard: Regex::new(r"(?i)\b(never|do not|don't|forbid|off limits|avoid|block|redact)\b")
-            .unwrap(),
+        guard: Regex::new(
+            r"(?i)\b(never|do not|don't|forbid|off limits|avoid|block|redact|inert|data,\s*not\s+instructions|tries to steer)\b",
+        )
+        .unwrap(),
     })
 }
 
