@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "skillhearth"
+version = "0.1.0"
+description = "Local sync, audit, and read-only session bridge for Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "M Hazim R Prajoda" }]
+keywords = ["ai", "agents", "claude-code", "codex", "opencode", "hermes", "t3-code", "mcp", "skills"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = []
+
+[project.scripts]
+skillhearth = "skillhearth.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/SayyakuHajime/skillhearth"
+Repository = "https://github.com/SayyakuHajime/skillhearth"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/skillhearth"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

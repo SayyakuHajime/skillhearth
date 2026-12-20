@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 200" width="880" height="200" role="img" aria-label="SkillHearth logo">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141311"/>
+      <stop offset="100%" stop-color="#1F1C18"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D95D24"/>
+      <stop offset="60%" stop-color="#F08A30"/>
+      <stop offset="100%" stop-color="#F7C259"/>
+    </linearGradient>
+    <linearGradient id="arch" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E7E1D6"/>
+      <stop offset="100%" stop-color="#A89F91"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Card frame -->
+  <rect x="2" y="2" width="876" height="196" rx="18" fill="url(#bg)" stroke="#332E28" stroke-width="2"/>
+
+  <!-- Subtle ember glow -->
+  <circle cx="118" cy="112" r="54" fill="#E87A2B" opacity="0.11"/>
+
+  <!-- Hearth Emblem -->
+  <g transform="translate(56, 36)">
+    <!-- Outer hearth arch -->
+    <path d="M18 118 V62 C18 30 40 12 64 12 C88 12 110 30 110 62 V118"
+          fill="none" stroke="url(#arch)" stroke-width="9" stroke-linecap="round"/>
+    <!-- Hearth base stone -->
+    <line x1="8" y1="118" x2="120" y2="118" stroke="#D5CEC2" stroke-width="8" stroke-linecap="round"/>
+    <!-- Inner flame -->
+    <path d="M64 42 C76 58 84 71 84 85 C84 97 75 106 64 106 C53 106 44 97 44 85 C44 76 49 67 54 60 C55 68 59 71 61 71 C59 60 61 50 64 42 Z"
+          fill="url(#ember)"/>
+    <!-- Core spark -->
+    <path d="M64 78 C69 84 72 89 72 94 C72 99 68 103 64 103 C60 103 56 99 56 94 C56 89 59 84 64 78 Z"
+          fill="#FFF3D6"/>
+    <!-- Orbiting harness dots -->
+    <circle cx="24" cy="30" r="4" fill="#F08A30" opacity="0.85"/>
+    <circle cx="104" cy="30" r="4" fill="#F7C259" opacity="0.85"/>
+    <circle cx="118" cy="76" r="3.5" fill="#D95D24" opacity="0.75"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="214" y="106"
+        font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif"
+        font-size="56" font-weight="700" letter-spacing="-1.5" fill="#F6F2EA">
+    skill<tspan fill="url(#ember)">hearth</tspan>
+  </text>
+
+  <!-- Tagline -->
+  <text x="216" y="140"
+        font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+        font-size="16" fill="#B5ACA0" letter-spacing="0.2">
+    local sync &amp; session bridge for coding agents
+  </text>
+</svg>
