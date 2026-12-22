@@ -301,6 +301,9 @@ fn is_managed_symlink(
     if let Ok(r) = fs::canonicalize(&paths.skills_dir) {
         managed_roots.push(r);
     }
+    if let Ok(r) = fs::canonicalize(paths.hermes_dir.join("skills")) {
+        managed_roots.push(r);
+    }
     for (_, d) in skill_dirs {
         if let Ok(r) = fs::canonicalize(d) {
             managed_roots.push(r);
@@ -419,6 +422,19 @@ pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
                 if !dry_run {
                     let _ = unix_fs::symlink(src, &dst);
                 }
+            } else if is_symlink(&dst) && is_managed_symlink(paths, &dst, &skill_dirs) {
+                let current_target = fs::canonicalize(&dst).ok();
+                let desired_target = fs::canonicalize(src).ok();
+                if current_target != desired_target {
+                    stats.source_to_harness += 1;
+                    stats
+                        .actions
+                        .push(format!("repoint {} -> {}", dst.display(), src.display()));
+                    if !dry_run {
+                        let _ = fs::remove_file(&dst);
+                        let _ = unix_fs::symlink(src, &dst);
+                    }
+                }
             }
         }
     }
@@ -457,6 +473,19 @@ pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
                     .push(format!("symlink {} -> {}", dst.display(), src.display()));
                 if !dry_run {
                     let _ = unix_fs::symlink(src, &dst);
+                }
+            } else if is_symlink(&dst) && is_managed_symlink(paths, &dst, &skill_dirs) {
+                let current_target = fs::canonicalize(&dst).ok();
+                let desired_target = fs::canonicalize(src).ok();
+                if current_target != desired_target {
+                    stats.source_to_harness += 1;
+                    stats
+                        .actions
+                        .push(format!("repoint {} -> {}", dst.display(), src.display()));
+                    if !dry_run {
+                        let _ = fs::remove_file(&dst);
+                        let _ = unix_fs::symlink(src, &dst);
+                    }
                 }
             }
         }

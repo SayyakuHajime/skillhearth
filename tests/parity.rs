@@ -379,3 +379,43 @@ fn test_custom_harness_and_launchd_plist() {
     assert!(plist.contains("/usr/local/bin/skillhearth"));
     assert!(!watch_paths(&paths).is_empty());
 }
+
+#[test]
+fn test_repoints_stale_hermes_symlinks_after_migration() {
+    let tmp = TempDir::new().unwrap();
+    let root_buf = tmp.path().canonicalize().unwrap();
+    let root = root_buf.as_path();
+
+    // Old pre-migration Hermes copy + canonical SkillHearth copy
+    add_skill(
+        &root.join(".hermes/skills"),
+        "creative/humanizer",
+        "Old humanizer",
+        "Old body",
+    );
+    add_skill(
+        &root.join(".skillhearth/skills"),
+        "creative/humanizer",
+        "New humanizer",
+        "Pattern 35",
+    );
+    fs::create_dir_all(root.join(".skillhearth/memories")).unwrap();
+    fs::write(root.join(".skillhearth/SOUL.md"), "Be direct.").unwrap();
+
+    // Pre-migration symlink in Gemini pointing to ~/.hermes/skills/...
+    let gemini_skills = root.join(".gemini/config/skills");
+    fs::create_dir_all(&gemini_skills).unwrap();
+    std::os::unix::fs::symlink(
+        root.join(".hermes/skills/creative/humanizer"),
+        gemini_skills.join("humanizer"),
+    )
+    .unwrap();
+
+    let paths = HearthPaths::from_env_map(Some(root), None);
+    let res = run_sync(&paths, false);
+    assert!(res.skills.source_to_harness >= 1);
+    assert_eq!(
+        fs::canonicalize(gemini_skills.join("humanizer")).unwrap(),
+        fs::canonicalize(root.join(".skillhearth/skills/creative/humanizer")).unwrap()
+    );
+}
