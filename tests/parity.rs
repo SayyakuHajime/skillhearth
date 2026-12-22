@@ -481,7 +481,10 @@ fn test_codex_toml_injection_prevented() {
 fn test_systemd_launchd_escaping_and_session_hardening() {
     let tmp = TempDir::new().unwrap();
     let paths = make_env(tmp.path());
-    let (_, svc) = skillhearth::systemd::render_units(&paths, "/opt/my dir/skillhearth\nInjected=1");
+    let (path_u, svc) =
+        skillhearth::systemd::render_units(&paths, "/opt/my dir/skillhearth\nInjected=1");
+    assert!(path_u.contains("TriggerLimitIntervalSec=5s"));
+    assert!(svc.contains("StartLimitIntervalSec=0"));
     assert!(svc.contains("ExecStart=\"/opt/my dir/skillhearthInjected=1\" sync"));
     assert!(!svc.contains("\nInjected=1"));
 

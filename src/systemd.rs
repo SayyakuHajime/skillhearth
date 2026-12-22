@@ -56,6 +56,8 @@ pub fn render_units(paths: &HearthPaths, exec_bin: &str) -> (String, String) {
         }
     }
     path_lines.extend([
+        "TriggerLimitIntervalSec=5s".to_string(),
+        "TriggerLimitBurst=2".to_string(),
         "Unit=skillhearth.service".to_string(),
         String::new(),
         "[Install]".to_string(),
@@ -65,7 +67,7 @@ pub fn render_units(paths: &HearthPaths, exec_bin: &str) -> (String, String) {
 
     let exec_quoted = quote_systemd_exec(exec_bin);
     let service_unit = format!(
-        "[Unit]\nDescription=Sync rules, skills, and MCP servers via SkillHearth\n\n[Service]\nType=oneshot\nExecStart={exec_quoted} sync\n"
+        "[Unit]\nDescription=Sync rules, skills, and MCP servers via SkillHearth\nStartLimitIntervalSec=0\n\n[Service]\nType=oneshot\nExecStart={exec_quoted} sync\n"
     );
     (path_lines.join("\n"), service_unit)
 }
