@@ -1,6 +1,6 @@
 [package]
 name = "skillhearth"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Fast Rust CLI to sync AI agent skills, memory & MCP across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode — with security audit & session search."
 license = "MIT"
