@@ -2,7 +2,9 @@
 
 use crate::audit::{audit_skills, collect_skills_inventory, estimate_skill_budget};
 use crate::config::{HearthPaths, expand_tilde};
-use crate::sessions::{list_recent, load_session, render_handoff_markdown, search_sessions};
+use crate::sessions::{
+    list_recent, load_session, render_handoff_markdown_opts, search_sessions,
+};
 use crate::sync::{
     active_skill_dirs, build_sync_block, compute_updated_rule_text, has_excluded_skill_part,
     load_canonical_mcp, load_skill_filters, run_sync, sync_hermes_memory, sync_mcp, sync_skills,
@@ -132,6 +134,9 @@ enum SessionCommands {
         max_chars: usize,
         #[arg(long)]
         out: Option<String>,
+        /// Disable automatic secret redaction in exported handoff text
+        #[arg(long)]
+        no_redact: bool,
     },
 }
 
@@ -689,18 +694,19 @@ pub fn run() {
                 tail,
                 max_chars,
                 out,
+                no_redact,
             } => {
                 let Some(sess) = load_session(&paths, &id, &source) else {
                     eprintln!("Session not found: {id}");
                     process::exit(1);
                 };
-                let md = render_handoff_markdown(&sess, tail, max_chars);
+                let md = render_handoff_markdown_opts(&sess, tail, max_chars, !no_redact);
                 if let Some(out_s) = out {
                     let out_path = expand_tilde(&out_s, &paths.home);
-                    if let Some(parent) = out_path.parent() {
-                        let _ = fs::create_dir_all(parent);
+                    if let Err(e) = crate::sync::atomic_write(&out_path, &md) {
+                        eprintln!("Failed to write {}: {e}", out_path.display());
+                        process::exit(1);
                     }
-                    let _ = fs::write(&out_path, &md);
                     println!(
                         "Exported handoff brief ({} chars) to {}",
                         md.chars().count(),

@@ -73,15 +73,44 @@ pub fn load_state(paths: &HearthPaths) -> SyncState {
         .unwrap_or_default()
 }
 
+pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = path.with_file_name(format!(".{fname}.skillhearth.tmp.{pid}.{nanos}"));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn save_state(paths: &HearthPaths, state: &SyncState, dry_run: bool) {
     if dry_run {
         return;
     }
-    if let Some(parent) = paths.state_file.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(text) = serde_json::to_string_pretty(state) {
-        let _ = fs::write(&paths.state_file, format!("{text}\n"));
+        let _ = atomic_write(&paths.state_file, &format!("{text}\n"));
     }
 }
 
@@ -182,10 +211,10 @@ pub fn sync_rule_file(path: &Path, block: &str, dry_run: bool) -> bool {
     let updated = compute_updated_rule_text(&current, block);
     if updated != current {
         if !dry_run {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
+            if let Err(e) = atomic_write(path, &updated) {
+                eprintln!("warning: failed to write {}: {e}", path.display());
+                return false;
             }
-            let _ = fs::write(path, updated);
         }
         return true;
     }
@@ -609,6 +638,18 @@ pub fn to_opencode_entry(spec: &Value) -> Value {
     Value::Object(entry)
 }
 
+fn toml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        key.to_string()
+    } else {
+        serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string())
+    }
+}
+
 fn build_codex_mcp_block(
     servers: &Map<String, Value>,
     existing_unmanaged: &BTreeSet<String>,
@@ -624,7 +665,8 @@ fn build_codex_mcp_block(
             continue;
         }
         let spec = &servers[name];
-        lines.push(format!("[mcp_servers.{name}]"));
+        let kname = toml_key(name);
+        lines.push(format!("[mcp_servers.{kname}]"));
         if let Some(url) = spec.get("url").and_then(|v| v.as_str()) {
             lines.push(format!("url = {}", serde_json::to_string(url).unwrap()));
         } else if let Some(cmd) = spec.get("command").and_then(|v| v.as_str()) {
@@ -671,9 +713,13 @@ fn build_codex_mcp_block(
             lines.push(format!("env_vars = [{}]", ev_str.join(", ")));
         }
         if !static_env.is_empty() {
-            lines.push(format!("[mcp_servers.{name}.env]"));
+            lines.push(format!("[mcp_servers.{kname}.env]"));
             for (k, v) in static_env {
-                lines.push(format!("{k} = {}", serde_json::to_string(&v).unwrap()));
+                lines.push(format!(
+                    "{} = {}",
+                    toml_key(&k),
+                    serde_json::to_string(&v).unwrap()
+                ));
             }
         }
         lines.push(String::new());
@@ -772,8 +818,14 @@ where
         } else {
             data.insert(top_key.to_string(), Value::Object(updated));
         }
-        if let Ok(out) = serde_json::to_string_pretty(&Value::Object(data)) {
-            let _ = fs::write(path, format!("{out}\n"));
+        if let Ok(out) = serde_json::to_string_pretty(&Value::Object(data))
+            && let Err(e) = atomic_write(path, &format!("{out}\n"))
+        {
+            notes.push(format!(
+                "{target_name}: write error for {}: {e}",
+                path.display()
+            ));
+            return (false, notes);
         }
     }
 
@@ -855,7 +907,10 @@ fn sync_codex_mcp(
             bak.push(".bak-skillhearth");
             let _ = fs::copy(&path, PathBuf::from(bak));
         }
-        let _ = fs::write(&path, new_raw);
+        if let Err(e) = atomic_write(&path, &new_raw) {
+            notes.push(format!("codex: write error for {}: {e}", path.display()));
+            return (false, notes);
+        }
     }
     (true, notes)
 }
@@ -1012,10 +1067,13 @@ pub fn sync_hermes_memory(paths: &HearthPaths, dry_run: bool) -> bool {
             let src_txt = fs::read_to_string(src).unwrap_or_default();
             let dst_txt = fs::read_to_string(&dst).unwrap_or_default();
             if src_txt != dst_txt {
-                changed = true;
                 if !dry_run {
-                    let _ = fs::write(&dst, src_txt);
+                    if let Err(e) = atomic_write(&dst, &src_txt) {
+                        eprintln!("warning: failed to write {}: {e}", dst.display());
+                        continue;
+                    }
                 }
+                changed = true;
             }
         }
     }

@@ -67,6 +67,7 @@ pub fn run_watch(paths: &HearthPaths, debounce_ms: u64, dry_run: bool) -> Result
                 s.ends_with("state.json")
                     || s.ends_with(".t3-sync-state.json")
                     || s.contains(".bak-skillhearth")
+                    || s.contains(".skillhearth.tmp.")
             });
         if dominated_by_internal {
             continue;

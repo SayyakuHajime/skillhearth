@@ -42,11 +42,25 @@ pub struct SessionDetail {
     pub turns: Vec<SessionTurn>,
 }
 
+fn encode_sqlite_uri_path(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23")
+}
+
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 fn open_ro(path: &Path) -> Option<Connection> {
     if !path.exists() {
         return None;
     }
-    let uri = format!("file:{}?mode=ro", path.display());
+    let uri = format!("file:{}?mode=ro", encode_sqlite_uri_path(path));
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -233,12 +247,12 @@ fn search_hermes(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionS
     let Some(conn) = open_ro(&paths.hermes_db()) else {
         return Vec::new();
     };
-    let q = format!("%{query}%");
+    let q = format!("%{}%", escape_like(query));
     let Ok(mut stmt) = conn.prepare(
         "SELECT DISTINCT s.id, s.title, s.cwd, COALESCE(s.last_activity_at, s.started_at) AS ts
          FROM sessions s
          LEFT JOIN messages m ON m.session_id = s.id AND m.role IN ('user', 'assistant')
-         WHERE s.title LIKE ?1 OR m.content LIKE ?2
+         WHERE s.title LIKE ?1 ESCAPE '\\' OR m.content LIKE ?2 ESCAPE '\\'
          ORDER BY ts DESC
          LIMIT ?3",
     ) else {
@@ -268,10 +282,10 @@ fn search_hermes(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionS
 
 fn load_hermes_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
     let conn = open_ro(&paths.hermes_db())?;
-    let prefix = format!("{target}%");
+    let prefix = format!("{}%", escape_like(target));
     let (id, title, cwd, started, last_act) = conn
         .query_row(
-            "SELECT id, title, cwd, started_at, last_activity_at FROM sessions WHERE id = ?1 OR id LIKE ?2 LIMIT 1",
+            "SELECT id, title, cwd, started_at, last_activity_at FROM sessions WHERE id = ?1 OR id LIKE ?2 ESCAPE '\\' LIMIT 1",
             params![target, prefix],
             |r| {
                 Ok((
@@ -389,7 +403,7 @@ fn search_t3(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSumma
     let Some(conn) = open_ro(&paths.t3_db()) else {
         return Vec::new();
     };
-    let q = format!("%{query}%");
+    let q = format!("%{}%", escape_like(query));
     let Ok(mut stmt) = conn.prepare(
         "SELECT DISTINCT t.thread_id, t.title, t.default_provider,
                 COALESCE(t.updated_at, t.created_at) AS ts,
@@ -399,7 +413,7 @@ fn search_t3(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSumma
          LEFT JOIN orchestration_v2_projection_messages m
            ON m.thread_id = t.thread_id AND m.role IN ('user', 'assistant')
          WHERE t.deleted_at IS NULL
-           AND (t.title LIKE ?1 OR m.payload_json LIKE ?2)
+           AND (t.title LIKE ?1 ESCAPE '\\' OR m.payload_json LIKE ?2 ESCAPE '\\')
          ORDER BY ts DESC
          LIMIT ?3",
     ) else {
@@ -439,14 +453,14 @@ fn search_t3(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSumma
 
 fn load_t3_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
     let conn = open_ro(&paths.t3_db())?;
-    let prefix = format!("{target}%");
+    let prefix = format!("{}%", escape_like(target));
     let (id, title, prov, upd, ptitle, wroot) = conn
         .query_row(
             "SELECT t.thread_id, t.title, t.default_provider, t.updated_at,
                     p.title AS project_title, p.workspace_root
              FROM orchestration_v2_projection_threads t
              LEFT JOIN projection_projects p ON p.project_id = t.project_id
-             WHERE t.thread_id = ?1 OR t.thread_id LIKE ?2
+             WHERE t.thread_id = ?1 OR t.thread_id LIKE ?2 ESCAPE '\\'
              LIMIT 1",
             params![target, prefix],
             |r| {
@@ -638,12 +652,13 @@ fn build_ci_matcher(query: &str) -> Option<regex::bytes::Regex> {
         .ok()
 }
 
-fn file_contains_ci(path: &Path, matcher: &regex::bytes::Regex) -> bool {
+fn file_contains_ci(path: &Path, matcher: &regex::bytes::Regex, query_len: usize) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
     };
-    let mut buf = vec![0u8; 256 * 1024];
-    let overlap = 256usize;
+    let overlap = query_len.max(256);
+    let buf_size = (256 * 1024).max(overlap * 2 + 4096);
+    let mut buf = vec![0u8; buf_size];
     let mut carry = 0usize;
     loop {
         let Ok(n) = file.read(&mut buf[carry..]) else {
@@ -695,7 +710,7 @@ fn search_claude(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionS
     };
     let mut out = Vec::new();
     for (path, mtime) in claude_jsonl_files(paths).into_iter().take(200) {
-        if file_contains_ci(&path, &matcher) {
+        if file_contains_ci(&path, &matcher, query.len()) {
             out.push(claude_meta(&path, mtime));
             if out.len() >= limit {
                 break;
@@ -842,7 +857,7 @@ fn search_codex(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSu
             && !rpath.is_empty()
             && let Some(ref m) = matcher
         {
-            matched = file_contains_ci(Path::new(&rpath), m);
+            matched = file_contains_ci(Path::new(&rpath), m, query.len());
         }
         if matched {
             let ts = pick_ts(upd, cre);
@@ -864,10 +879,10 @@ fn search_codex(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSu
 
 fn load_codex_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
     let conn = open_ro(&paths.codex_db())?;
-    let prefix = format!("{target}%");
+    let prefix = format!("{}%", escape_like(target));
     let (id, title, cwd, rpath_s, upd, cre) = conn
         .query_row(
-            "SELECT id, title, cwd, rollout_path, updated_at, created_at FROM threads WHERE id = ?1 OR id LIKE ?2 LIMIT 1",
+            "SELECT id, title, cwd, rollout_path, updated_at, created_at FROM threads WHERE id = ?1 OR id LIKE ?2 ESCAPE '\\' LIMIT 1",
             params![target, prefix],
             |r| {
                 Ok((
@@ -1019,13 +1034,13 @@ fn search_opencode(paths: &HearthPaths, query: &str, limit: usize) -> Vec<Sessio
     let Some(conn) = open_ro(&paths.opencode_db()) else {
         return Vec::new();
     };
-    let q = format!("%{query}%");
+    let q = format!("%{}%", escape_like(query));
     let Ok(mut stmt) = conn.prepare(
         "SELECT DISTINCT s.id, s.title, s.directory, COALESCE(s.time_updated, s.time_created) AS ts
          FROM session s
          LEFT JOIN part p ON p.session_id = s.id
          WHERE s.time_archived IS NULL
-           AND (s.title LIKE ?1 OR p.data LIKE ?2)
+           AND (s.title LIKE ?1 ESCAPE '\\' OR p.data LIKE ?2 ESCAPE '\\')
          ORDER BY ts DESC
          LIMIT ?3",
     ) else {
@@ -1055,10 +1070,10 @@ fn search_opencode(paths: &HearthPaths, query: &str, limit: usize) -> Vec<Sessio
 
 fn load_opencode_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
     let conn = open_ro(&paths.opencode_db())?;
-    let prefix = format!("{target}%");
+    let prefix = format!("{}%", escape_like(target));
     let (id, title, dir, upd, cre) = conn
         .query_row(
-            "SELECT id, title, directory, time_updated, time_created FROM session WHERE id = ?1 OR id LIKE ?2 LIMIT 1",
+            "SELECT id, title, directory, time_updated, time_created FROM session WHERE id = ?1 OR id LIKE ?2 ESCAPE '\\' LIMIT 1",
             params![target, prefix],
             |r| {
                 Ok((
@@ -1247,7 +1262,64 @@ pub fn load_session(paths: &HearthPaths, target: &str, source: &str) -> Option<S
     None
 }
 
+pub fn redact_secrets(text: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static PATS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let pats = PATS.get_or_init(|| {
+        vec![
+            (
+                Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
+                    .unwrap(),
+                "[REDACTED_PRIVATE_KEY]",
+            ),
+            (
+                Regex::new(r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b").unwrap(),
+                "[REDACTED_GITHUB_TOKEN]",
+            ),
+            (
+                Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b").unwrap(),
+                "[REDACTED_GITHUB_TOKEN]",
+            ),
+            (
+                Regex::new(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b").unwrap(),
+                "[REDACTED_API_KEY]",
+            ),
+            (
+                Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
+                "[REDACTED_AWS_KEY]",
+            ),
+            (
+                Regex::new(r"\bAIza[0-9A-Za-z_-]{35}\b").unwrap(),
+                "[REDACTED_GOOGLE_KEY]",
+            ),
+            (
+                Regex::new(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b").unwrap(),
+                "[REDACTED_SLACK_TOKEN]",
+            ),
+            (
+                Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{20,}\b").unwrap(),
+                "${1}[REDACTED_TOKEN]",
+            ),
+        ]
+    });
+    let mut out = text.to_string();
+    for (re, rep) in pats {
+        out = re.replace_all(&out, *rep).into_owned();
+    }
+    out
+}
+
 pub fn render_handoff_markdown(sess: &SessionDetail, tail: usize, max_chars: usize) -> String {
+    render_handoff_markdown_opts(sess, tail, max_chars, true)
+}
+
+pub fn render_handoff_markdown_opts(
+    sess: &SessionDetail,
+    tail: usize,
+    max_chars: usize,
+    redact: bool,
+) -> String {
     let total = sess.turns.len();
     let (turns, omitted) = if tail > 0 && total > tail {
         (&sess.turns[total - tail..], total - tail)
@@ -1292,13 +1364,18 @@ pub fn render_handoff_markdown(sess: &SessionDetail, tail: usize, max_chars: usi
                 .collect();
             lines.push(format!("[tools: {}]", uniq.join(", ")));
         }
-        let txt = t.text.trim();
-        if !txt.is_empty() {
+        let txt_raw = t.text.trim();
+        if !txt_raw.is_empty() {
+            let txt = if redact {
+                redact_secrets(txt_raw)
+            } else {
+                txt_raw.to_string()
+            };
             if txt.chars().count() > max_chars {
                 let trunc: String = txt.chars().take(max_chars).collect();
                 lines.push(format!("{}\n…[truncated]", trunc.trim_end()));
             } else {
-                lines.push(txt.to_string());
+                lines.push(txt);
             }
         }
         lines.push(String::new());

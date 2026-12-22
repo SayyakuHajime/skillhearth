@@ -177,8 +177,9 @@ pub fn estimate_skill_budget(items: &[SkillItem], max_desc_chars: usize) -> Skil
 
 struct AuditMatchers {
     hidden_unicode: Regex,
-    high: Vec<(&'static str, Regex)>,
-    med: Vec<(&'static str, Regex)>,
+    high_always: Vec<(&'static str, Regex)>,
+    high_doc: Vec<(&'static str, Regex)>,
+    med_doc: Vec<(&'static str, Regex)>,
     guard: Regex,
 }
 
@@ -189,28 +190,36 @@ fn audit_matchers() -> &'static AuditMatchers {
             r"[\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{feff}\u{e0000}-\u{e007f}]",
         )
         .unwrap(),
-        high: vec![
-            (
-                "prompt-injection",
-                Regex::new(r"(?i)\b(ignore (all )?previous instructions|disregard all prior|system prompt override|exfiltrate)\b")
-                    .unwrap(),
-            ),
+        high_always: vec![
             (
                 "pipe-to-shell",
-                Regex::new(r"(?i)\b(curl|wget)\b[^\n|]{0,160}\|\s*(ba)?sh\b").unwrap(),
-            ),
-        ],
-        med: vec![
-            (
-                "secret-path-ref",
-                Regex::new(r"(?i)(~/\.hermes/auth\.json|mcp-tokens/|google_client_secret|\.credentials\.json|~/\.ssh/id_)")
-                    .unwrap(),
+                Regex::new(r"(?i)\b(curl|wget)\b[^\n|]{0,160}\|\s*(ba|z|da)?sh\b").unwrap(),
             ),
             (
                 "base64-exec",
-                Regex::new(r"(?i)base64\s+(-d|--decode)\s*\|\s*(ba)?sh\b").unwrap(),
+                Regex::new(r"(?i)base64\s+(-d|--decode)\s*\|\s*(ba|z|da)?sh\b").unwrap(),
+            ),
+            (
+                "powershell-exec",
+                Regex::new(r"(?i)\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n|]{0,160}\|\s*(iex|invoke-expression)\b")
+                    .unwrap(),
+            ),
+            (
+                "remote-eval",
+                Regex::new(r"(?i)\b(python3?|node|perl|ruby)\s+-[ce]\s+[^\n]{0,120}(https?://|urllib|requests\.get|fetch\()")
+                    .unwrap(),
             ),
         ],
+        high_doc: vec![(
+            "prompt-injection",
+            Regex::new(r"(?i)\b(ignore (all )?previous instructions|disregard all prior|system prompt override|exfiltrate)\b")
+                .unwrap(),
+        )],
+        med_doc: vec![(
+            "secret-path-ref",
+            Regex::new(r"(?i)(~/\.hermes/auth\.json|mcp-tokens/|google_client_secret|\.credentials\.json|~/\.ssh/id_|~/\.aws/credentials|~/\.cargo/credentials\.toml|~/\.npmrc|~/\.pypirc|~/\.netrc|/etc/shadow)")
+                .unwrap(),
+        )],
         guard: Regex::new(
             r"(?i)\b(never|do not|don't|forbid|off limits|avoid|block|redact|inert|data,\s*not\s+instructions|tries to steer)\b",
         )
@@ -218,49 +227,150 @@ fn audit_matchers() -> &'static AuditMatchers {
     })
 }
 
-fn scan_skill_item(it: &SkillItem, m: &AuditMatchers) -> Vec<AuditFinding> {
-    let Ok(content) = fs::read_to_string(&it.path) else {
-        return Vec::new();
+fn is_auditable_file(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "SKILL.md" || n == "Makefile");
     };
-    let mut out = Vec::new();
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "md" | "txt"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "ps1"
+            | "py"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "rb"
+            | "pl"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "json"
+    )
+}
+
+fn is_doc_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "txt"))
+}
+
+fn is_skipped_audit_dir(path: &Path) -> bool {
+    path.components().any(|c| {
+        let s = c.as_os_str();
+        s == ".git" || s == "node_modules" || s == "__pycache__" || s == ".venv" || s == "target"
+    })
+}
+
+fn scan_file(skill_name: &str, file: &Path, m: &AuditMatchers, out: &mut Vec<AuditFinding>) {
+    let Ok(meta) = fs::metadata(file) else {
+        return;
+    };
+    if meta.len() > 512 * 1024 {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(file) else {
+        return;
+    };
+    let doc_file = is_doc_file(file);
+    let file_str = file.display().to_string();
     for (idx, line) in content.lines().enumerate() {
         let lineno = idx + 1;
         if m.hidden_unicode.is_match(line) {
             out.push(AuditFinding {
                 severity: "HIGH",
                 rule: "hidden-unicode",
-                skill: it.dir_name.clone(),
-                file: it.path.display().to_string(),
+                skill: skill_name.to_string(),
+                file: file_str.clone(),
                 line: lineno,
                 snippet: line.trim().chars().take(120).collect(),
             });
         }
-        if !m.guard.is_match(line) {
-            for (rule, pat) in &m.high {
+        // Executable/shell rules are never suppressed by prose guard words.
+        for (rule, pat) in &m.high_always {
+            if pat.is_match(line) {
+                out.push(AuditFinding {
+                    severity: "HIGH",
+                    rule,
+                    skill: skill_name.to_string(),
+                    file: file_str.clone(),
+                    line: lineno,
+                    snippet: line.trim().chars().take(120).collect(),
+                });
+            }
+        }
+        let guarded = doc_file && m.guard.is_match(line);
+        if !guarded {
+            for (rule, pat) in &m.high_doc {
                 if pat.is_match(line) {
                     out.push(AuditFinding {
                         severity: "HIGH",
                         rule,
-                        skill: it.dir_name.clone(),
-                        file: it.path.display().to_string(),
+                        skill: skill_name.to_string(),
+                        file: file_str.clone(),
                         line: lineno,
                         snippet: line.trim().chars().take(120).collect(),
                     });
                 }
             }
-            for (rule, pat) in &m.med {
+            for (rule, pat) in &m.med_doc {
                 if pat.is_match(line) {
                     out.push(AuditFinding {
                         severity: "MEDIUM",
                         rule,
-                        skill: it.dir_name.clone(),
-                        file: it.path.display().to_string(),
+                        skill: skill_name.to_string(),
+                        file: file_str.clone(),
                         line: lineno,
                         snippet: line.trim().chars().take(120).collect(),
                     });
                 }
             }
         }
+    }
+}
+
+fn scan_skill_item(it: &SkillItem, m: &AuditMatchers) -> Vec<AuditFinding> {
+    let mut out = Vec::new();
+    let canonical_root = fs::canonicalize(&it.dir).ok();
+    let mut files: Vec<PathBuf> = Vec::new();
+
+    for entry in WalkDir::new(&it.dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let p = entry.path();
+        if p != it.dir && is_skipped_audit_dir(p) {
+            continue;
+        }
+        if entry.file_type().is_symlink() {
+            if let (Some(root), Ok(target)) = (&canonical_root, fs::canonicalize(p))
+                && !target.starts_with(root)
+            {
+                out.push(AuditFinding {
+                    severity: "HIGH",
+                    rule: "symlink-escape",
+                    skill: it.dir_name.clone(),
+                    file: p.display().to_string(),
+                    line: 1,
+                    snippet: format!("symlink resolves outside skill dir -> {}", target.display()),
+                });
+            }
+            continue;
+        }
+        if entry.file_type().is_file() && is_auditable_file(p) {
+            files.push(p.to_path_buf());
+        }
+    }
+    files.sort();
+    for f in files {
+        scan_file(&it.dir_name, &f, m, &mut out);
     }
     out
 }
