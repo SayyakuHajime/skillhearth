@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="SkillHearth — Cross-harness AI agent skills, memory, MCP sync, audit, and read-only session bridge" width="100%" />
+  <img src="https://raw.githubusercontent.com/SayyakuHajime/skillhearth/main/assets/logo.svg" alt="SkillHearth — Cross-harness AI agent skills, memory, MCP sync, audit, and read-only session bridge" width="100%" />
 </p>
 
 <h1 align="center">SkillHearth</h1>
 
 <p align="center">
   <strong>One canonical skill hearth for all your AI coding agents.</strong><br />
-  Fast Rust CLI to live-sync skills, memory (<code>SOUL.md</code> / <code>USER.md</code> / <code>MEMORY.md</code>), and MCP servers across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode — with security auditing and read-only session search.
+  Fast Rust CLI & MCP server to live-sync skills, memory (<code>SOUL.md</code> / <code>USER.md</code> / <code>MEMORY.md</code>), and MCP configs across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode — with security auditing, incremental FTS5 session search, and an isolated Monty Python PTC sandbox.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@ Every time I switched tools, two things broke:
 
 I looked at existing sync tools, and they either ignored Hermes completely, required running a manual sync command every time, or didn't bridge past sessions across harnesses without risking live app databases.
 
-So I built **SkillHearth** — a single, fast **Rust** binary (~5 MB, zero runtime dependencies) that acts as the living **heart** of your AI coding setup: one canonical **skill hearth** (`~/.skillhearth/`, or `~/.hermes/` if you already live there) synced across all your AI coding harnesses, with live watching, a skill context-budget & security audit, and a read-only cross-harness session bridge.
+So I built **SkillHearth** — a single, fast **Rust** binary (~19 MB stripped, zero runtime dependencies) that acts as the living **heart** of your AI coding setup: one canonical **skill hearth** (`~/.skillhearth/`, or `~/.hermes/` if you already live there) synced across all your AI coding harnesses, with live watching, a skill context-budget & security audit, an incremental SQLite FTS5 cross-harness session bridge, and a native MCP stdio server with an isolated Monty Python PTC sandbox.
 
 ---
 
@@ -41,9 +41,10 @@ So I built **SkillHearth** — a single, fast **Rust** binary (~5 MB, zero runti
 - **Per-harness skill filters:** Exclude non-coding categories (like `category:career` or `resume-*`) from coding-only harnesses so you don't bloat their system prompts.
 - **Context-budget & parallel security audit:** Estimates the exact token overhead of your skill listings (`SKILL.md` frontmatter) and scans in parallel for oversized descriptions, duplicate names, hidden Unicode, prompt-injection patterns, and `curl | sh` commands.
 - **Non-destructive MCP sync:** Maintain one canonical `mcp.json` using `${ENV_VAR}` placeholders; SkillHearth translates syntax per harness (`{env:VAR}` for OpenCode, `env_vars` + validated TOML for Codex) without touching servers you added manually.
-- **Read-only 5-harness session bridge:** Parallelized search, read, and export across **Hermes, T3 Code, Claude Code, Codex, and OpenCode** using `?mode=ro` SQLite connections — zero risk of corrupting live app databases.
+- **Read-only 5-harness session bridge + FTS5 index:** Incremental SQLite FTS5 trigram search, secret-redacted read, and export across **Hermes, T3 Code, Claude Code, Codex, and OpenCode** using `?mode=ro` SQLite connections — zero risk of corrupting live app databases.
+- **Native Rust MCP server & isolated Monty Python PTC sandbox:** `skillhearth mcp` exposes all session, audit, sync, and `sandbox_python` tools over JSON-RPC 2.0 stdio; `skillhearth sandbox` executes Python inside a deny-by-default subprocess worker armed with `monty-alloc` hard memory caps and a parent-side watchdog kill timer.
 - **Token-efficient handoffs:** `skillhearth sessions export <id>` strips thinking/reasoning blocks and raw tool outputs, collapsing tool calls into `[tools: ...]` notes so you can continue work in another harness without wasting tokens.
-- **Single Rust binary (~5 MB):** Fast startup (~8–15 ms for sync/status), bundled read-only SQLite, zero runtime dependencies.
+- **Single Rust binary (~19 MB stripped):** Bundled SQLite FTS5 + Monty Python sandbox, zero runtime dependencies.
 
 ---
 
@@ -138,9 +139,12 @@ Add any additional harness (Cursor, Windsurf, Pi, Aider, etc.) in `~/.skillheart
 | `skillhearth install-systemd [--dry-run]` | Generate and enable Linux `systemd --user` `.path` + `.service` units |
 | `skillhearth install-launchd [--dry-run]` | Generate and load a macOS `LaunchAgent` watcher plist |
 | `skillhearth sessions recent [--source ...] [--project ...] [--json]` | List recent chats across Hermes, T3 Code, Claude, Codex, and OpenCode |
-| `skillhearth sessions search <query> [--source ...] [--json]` | Search titles and messages across all 5 harnesses (read-only, parallel) |
-| `skillhearth sessions read <id>` | Read a session transcript by full ID or prefix |
+| `skillhearth sessions search <query> [--source ...] [--json]` | Search titles and messages across all 5 harnesses (incremental SQLite FTS5 trigram index, read-only on live DBs) |
+| `skillhearth sessions reindex` | Force-rebuild the local incremental SQLite FTS5 session search index |
+| `skillhearth sessions read <id> [--no-redact]` | Read a session transcript by full ID or prefix (secret-redacted by default) |
 | `skillhearth sessions export <id> [--tail 12] [--out file.md]` | Export a compact, token-stripped markdown handoff brief |
+| `skillhearth mcp` | Run SkillHearth's native Rust MCP JSON-RPC 2.0 server over stdio (sessions, audit, sync, and isolated Monty Python PTC sandbox) |
+| `skillhearth sandbox [code] [--inputs JSON] [--timeout-ms 5000] [--max-memory-mb 64] [--max-calls 32] [--json]` | Run Python in a subprocess-isolated Rust Monty sandbox (`monty-alloc` hard memory cap + read-only SkillHearth PTC tools) |
 
 ---
 
@@ -154,7 +158,7 @@ Add any additional harness (Cursor, Windsurf, Pi, Aider, etc.) in `~/.skillheart
 | Skill context-budget & security audit | Yes | Yes | No |
 | Per-harness skill filtering | Yes | Yes | Selective targets |
 | Cross-harness session search/read/export (read-only) | Yes (5 harnesses, `?mode=ro`) | No | No |
-| Runtime | Single Rust binary (~5 MB) | Go binary / Desktop App | Node.js / single binary |
+| Runtime | Single Rust binary (~19 MB stripped) | Go binary / Desktop App | Node.js / single binary |
 
 ---
 

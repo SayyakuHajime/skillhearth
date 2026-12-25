@@ -2,6 +2,11 @@
 
 use crate::audit::{audit_skills, collect_skills_inventory, estimate_skill_budget};
 use crate::config::{HearthPaths, expand_tilde};
+use crate::mcp::run_mcp_stdio;
+use crate::sandbox::{
+    DEFAULT_MAX_MEMORY_MB, DEFAULT_MAX_TOOL_CALLS, DEFAULT_TIMEOUT_MS, SandboxOptions,
+    build_audit_payload, build_status_payload, run_python_sandbox, run_sandbox_worker_stdio,
+};
 use crate::sessions::{
     list_recent, load_session, render_handoff_markdown_opts, search_sessions,
 };
@@ -15,6 +20,7 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process;
 use walkdir::WalkDir;
@@ -88,6 +94,31 @@ enum Commands {
         #[command(subcommand)]
         command: SessionCommands,
     },
+    /// Run SkillHearth MCP JSON-RPC 2.0 server over stdio
+    Mcp,
+    /// Execute Python inside the subprocess-isolated Rust Monty sandbox (with read-only SkillHearth PTC tools)
+    Sandbox {
+        /// Python code to execute (reads from stdin if omitted)
+        code: Option<String>,
+        /// Optional JSON object bound as global variables in Python
+        #[arg(long)]
+        inputs: Option<String>,
+        /// Wall-clock timeout in milliseconds (50..=30000)
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
+        timeout_ms: u64,
+        /// Hard memory limit in MiB enforced by monty-alloc in the worker subprocess (4..=256)
+        #[arg(long, default_value_t = DEFAULT_MAX_MEMORY_MB)]
+        max_memory_mb: usize,
+        /// Maximum host tool calls allowed per run (0..=64)
+        #[arg(long, default_value_t = DEFAULT_MAX_TOOL_CALLS)]
+        max_calls: usize,
+        /// Output full JSON result envelope
+        #[arg(long)]
+        json: bool,
+    },
+    /// Internal isolated Monty sandbox worker subprocess
+    #[command(hide = true, name = "__sandbox-worker")]
+    SandboxWorker,
 }
 
 #[derive(Subcommand)]
@@ -113,7 +144,7 @@ enum SessionCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Read transcript of a session by ID or prefix
+    /// Read transcript of a session by ID or prefix (secret-redacted by default)
     Read {
         id: String,
         #[arg(long, default_value = "all")]
@@ -122,6 +153,9 @@ enum SessionCommands {
         tail: usize,
         #[arg(long, default_value_t = 4000)]
         max_chars: usize,
+        /// Disable automatic secret redaction in printed transcript
+        #[arg(long)]
+        no_redact: bool,
     },
     /// Export a compact, token-efficient markdown handoff brief
     Export {
@@ -138,6 +172,8 @@ enum SessionCommands {
         #[arg(long)]
         no_redact: bool,
     },
+    /// Rebuild the local incremental SQLite FTS5 session search index
+    Reindex,
 }
 
 fn fmt_num(n: usize) -> String {
@@ -164,31 +200,7 @@ pub fn cmd_status(paths: &HearthPaths, as_json: bool) {
     ];
 
     if as_json {
-        let skill_preview = sync_skills(paths, true);
-        let (items, dups) = collect_skills_inventory(paths);
-        let budget = estimate_skill_budget(&items, 220);
-        let mcp_preview = sync_mcp(paths, true);
-        let mut harness_map = serde_json::Map::new();
-        for (name, path) in harnesses {
-            harness_map.insert(
-                name.to_string(),
-                json!({"present": path.exists(), "path": path.display().to_string()}),
-            );
-        }
-        let payload = json!({
-            "source_dir": paths.source_dir.display().to_string(),
-            "is_hermes_source": paths.is_hermes_source(),
-            "harnesses": harness_map,
-            "skills": {
-                "inventory_count": budget.count,
-                "est_listing_tokens": budget.est_tokens,
-                "duplicates": dups.iter().map(|(k, _)| k).collect::<Vec<_>>(),
-                "missing_description": budget.missing_desc.len(),
-                "oversized": budget.oversized.len(),
-                "pending": skill_preview,
-            },
-            "mcp": mcp_preview,
-        });
+        let payload = build_status_payload(paths);
         println!("{}", serde_json::to_string_pretty(&payload).unwrap());
         return;
     }
@@ -364,14 +376,7 @@ pub fn cmd_audit(paths: &HearthPaths, as_json: bool) {
     let med_cnt = findings.iter().filter(|f| f.severity == "MEDIUM").count();
 
     if as_json {
-        let payload = json!({
-            "skills_scanned": items.len(),
-            "est_listing_tokens": budget.est_tokens,
-            "duplicates": dups.iter().map(|(k, _)| k).collect::<Vec<_>>(),
-            "high": high_cnt,
-            "medium": med_cnt,
-            "findings": findings,
-        });
+        let payload = build_audit_payload(paths);
         println!("{}", serde_json::to_string_pretty(&payload).unwrap());
     } else {
         println!(
@@ -654,14 +659,20 @@ pub fn run() {
                 source,
                 tail,
                 max_chars,
+                no_redact,
             } => {
                 let Some(sess) = load_session(&paths, &id, &source) else {
                     eprintln!("Session not found: {id}");
                     process::exit(1);
                 };
+                let title = if no_redact {
+                    crate::sessions::clean_title(Some(&sess.title), 90)
+                } else {
+                    crate::sessions::clean_redacted_title(Some(&sess.title), 90)
+                };
                 println!(
                     "# [{}] {}\nID: {}\nProject: {}\nUpdated: {}\n",
-                    sess.harness, sess.title, sess.id, sess.project, sess.updated
+                    sess.harness, title, sess.id, sess.project, sess.updated
                 );
                 let total = sess.turns.len();
                 let turns = if tail > 0 && total > tail {
@@ -682,7 +693,12 @@ pub fn run() {
                         println!("_Tools used: {}_", uniq.join(", "));
                     }
                     if !t.text.is_empty() {
-                        let slice: String = t.text.chars().take(max_chars).collect();
+                        let text = if no_redact {
+                            t.text.clone()
+                        } else {
+                            crate::sessions::redact_secrets(&t.text)
+                        };
+                        let slice: String = text.chars().take(max_chars).collect();
                         println!("{slice}");
                     }
                     println!();
@@ -716,7 +732,93 @@ pub fn run() {
                     print!("{md}");
                 }
             }
+            SessionCommands::Reindex => match crate::fts::rebuild_index(&paths) {
+                Some((count, db_path)) => {
+                    println!(
+                        "Rebuilt SQLite FTS5 session index: {count} sessions indexed at {}",
+                        db_path.display()
+                    );
+                }
+                None => {
+                    eprintln!("Failed to rebuild SQLite FTS5 session index");
+                    process::exit(1);
+                }
+            },
         },
+        Some(Commands::Mcp) => {
+            if let Err(e) = run_mcp_stdio(&paths) {
+                eprintln!("skillhearth mcp error: {e}");
+                process::exit(1);
+            }
+        }
+        Some(Commands::SandboxWorker) => {
+            if let Err(e) = run_sandbox_worker_stdio() {
+                eprintln!("skillhearth sandbox worker error: {e}");
+                process::exit(1);
+            }
+        }
+        Some(Commands::Sandbox {
+            code,
+            inputs,
+            timeout_ms,
+            max_memory_mb,
+            max_calls,
+            json: as_json,
+        }) => {
+            let src = match code {
+                Some(c) => c,
+                None => {
+                    let mut buf = String::new();
+                    if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                        eprintln!("Failed to read code from stdin: {e}");
+                        process::exit(1);
+                    }
+                    buf
+                }
+            };
+            let parsed_inputs = match inputs {
+                Some(raw) => match serde_json::from_str::<Value>(&raw) {
+                    Ok(Value::Object(m)) => Some(m),
+                    Ok(_) => {
+                        eprintln!("--inputs must be a JSON object");
+                        process::exit(2);
+                    }
+                    Err(e) => {
+                        eprintln!("Invalid --inputs JSON: {e}");
+                        process::exit(2);
+                    }
+                },
+                None => None,
+            };
+            let opts = SandboxOptions {
+                timeout_ms,
+                max_memory_mb,
+                max_tool_calls: max_calls,
+                ..SandboxOptions::default()
+            };
+            let res = run_python_sandbox(&paths, &src, parsed_inputs.as_ref(), &opts);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            } else {
+                if !res.stdout.is_empty() {
+                    print!("{}", res.stdout);
+                }
+                if !res.ok {
+                    eprintln!(
+                        "{}",
+                        res.error
+                            .as_deref()
+                            .unwrap_or("Sandbox execution failed")
+                    );
+                    process::exit(1);
+                } else if !res.result.is_null() {
+                    println!("{}", serde_json::to_string_pretty(&res.result).unwrap());
+                }
+            }
+            if !res.ok {
+                process::exit(1);
+            }
+        }
         Some(Commands::Sync { dry_run, json }) => cmd_sync(&paths, dry_run || cli.dry_run, json),
         None => cmd_sync(&paths, cli.dry_run, false),
     }

@@ -1,6 +1,6 @@
 {
   "name": "skillhearth",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Sync AI agent skills, memory, and MCP across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode, audit skills, and search cross-harness sessions read-only.",
   "author": {
     "name": "SayyakuHajime",

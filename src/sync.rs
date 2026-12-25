@@ -210,11 +210,11 @@ pub fn sync_rule_file(path: &Path, block: &str, dry_run: bool) -> bool {
     let current = fs::read_to_string(path).unwrap_or_default();
     let updated = compute_updated_rule_text(&current, block);
     if updated != current {
-        if !dry_run {
-            if let Err(e) = atomic_write(path, &updated) {
-                eprintln!("warning: failed to write {}: {e}", path.display());
-                return false;
-            }
+        if !dry_run
+            && let Err(e) = atomic_write(path, &updated)
+        {
+            eprintln!("warning: failed to write {}: {e}", path.display());
+            return false;
         }
         return true;
     }
@@ -1067,11 +1067,11 @@ pub fn sync_hermes_memory(paths: &HearthPaths, dry_run: bool) -> bool {
             let src_txt = fs::read_to_string(src).unwrap_or_default();
             let dst_txt = fs::read_to_string(&dst).unwrap_or_default();
             if src_txt != dst_txt {
-                if !dry_run {
-                    if let Err(e) = atomic_write(&dst, &src_txt) {
-                        eprintln!("warning: failed to write {}: {e}", dst.display());
-                        continue;
-                    }
+                if !dry_run
+                    && let Err(e) = atomic_write(&dst, &src_txt)
+                {
+                    eprintln!("warning: failed to write {}: {e}", dst.display());
+                    continue;
                 }
                 changed = true;
             }

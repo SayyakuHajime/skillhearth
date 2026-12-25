@@ -1,7 +1,7 @@
 //! Read-only cross-harness session browser, searcher, reader, and compact handoff exporter.
 
 use crate::config::HearthPaths;
-use chrono::{DateTime, Local, TimeZone};
+use jiff::{Timestamp, tz::TimeZone};
 use regex::bytes::RegexBuilder as BytesRegexBuilder;
 use rusqlite::{Connection, OpenFlags, params, types::ValueRef};
 use serde::Serialize;
@@ -50,13 +50,13 @@ fn encode_sqlite_uri_path(path: &Path) -> String {
         .replace('#', "%23")
 }
 
-fn escape_like(s: &str) -> String {
+pub(crate) fn escape_like(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
 }
 
-fn open_ro(path: &Path) -> Option<Connection> {
+pub(crate) fn open_ro(path: &Path) -> Option<Connection> {
     if !path.exists() {
         return None;
     }
@@ -70,13 +70,13 @@ fn open_ro(path: &Path) -> Option<Connection> {
 }
 
 #[derive(Debug, Clone)]
-enum TsVal {
+pub(crate) enum TsVal {
     None,
     Num(f64),
     Str(String),
 }
 
-fn read_ts_col(row: &rusqlite::Row<'_>, idx: usize) -> TsVal {
+pub(crate) fn read_ts_col(row: &rusqlite::Row<'_>, idx: usize) -> TsVal {
     match row.get_ref(idx) {
         Ok(ValueRef::Integer(i)) => TsVal::Num(i as f64),
         Ok(ValueRef::Real(f)) => TsVal::Num(f),
@@ -85,7 +85,7 @@ fn read_ts_col(row: &rusqlite::Row<'_>, idx: usize) -> TsVal {
     }
 }
 
-fn norm_epoch(val: &TsVal) -> f64 {
+pub(crate) fn norm_epoch(val: &TsVal) -> f64 {
     match val {
         TsVal::None => 0.0,
         TsVal::Num(v) => {
@@ -95,24 +95,25 @@ fn norm_epoch(val: &TsVal) -> f64 {
                 *v
             }
         }
-        TsVal::Str(s) => {
-            let norm = s.replace('Z', "+00:00");
-            DateTime::parse_from_rfc3339(&norm)
-                .map(|dt| dt.timestamp() as f64)
-                .unwrap_or(0.0)
-        }
+        TsVal::Str(s) => s
+            .parse::<Timestamp>()
+            .map(|dt| dt.as_second() as f64)
+            .unwrap_or(0.0),
     }
 }
 
 fn fmt_epoch(epoch: f64) -> String {
     let secs = epoch as i64;
-    match Local.timestamp_opt(secs, 0).single() {
-        Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
-        None => format!("{epoch}"),
+    match Timestamp::from_second(secs) {
+        Ok(ts) => ts
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string(),
+        Err(_) => format!("{epoch}"),
     }
 }
 
-fn fmt_ts(val: &TsVal) -> String {
+pub(crate) fn fmt_ts(val: &TsVal) -> String {
     match val {
         TsVal::None => "?".to_string(),
         TsVal::Num(_) => fmt_epoch(norm_epoch(val)),
@@ -120,7 +121,7 @@ fn fmt_ts(val: &TsVal) -> String {
     }
 }
 
-fn clean_title(text: Option<&str>, max_len: usize) -> String {
+pub(crate) fn clean_title(text: Option<&str>, max_len: usize) -> String {
     let line: String = text
         .unwrap_or("")
         .split_whitespace()
@@ -139,7 +140,25 @@ fn clean_title(text: Option<&str>, max_len: usize) -> String {
     }
 }
 
-fn get_opt_str(row: &rusqlite::Row<'_>, idx: usize) -> String {
+pub(crate) fn clean_redacted_title(text: Option<&str>, max_len: usize) -> String {
+    let redacted = redact_secrets(text.unwrap_or(""));
+    clean_title(Some(&redacted), max_len)
+}
+
+fn clean_raw_title(text: Option<&str>) -> String {
+    let line: String = text
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        "(untitled)".to_string()
+    } else {
+        line
+    }
+}
+
+pub(crate) fn get_opt_str(row: &rusqlite::Row<'_>, idx: usize) -> String {
     match row.get_ref(idx) {
         Ok(ValueRef::Text(b)) => String::from_utf8_lossy(b).into_owned(),
         Ok(ValueRef::Integer(i)) => i.to_string(),
@@ -148,7 +167,7 @@ fn get_opt_str(row: &rusqlite::Row<'_>, idx: usize) -> String {
     }
 }
 
-fn pick_ts(a: TsVal, b: TsVal) -> TsVal {
+pub(crate) fn pick_ts(a: TsVal, b: TsVal) -> TsVal {
     match a {
         TsVal::None => b,
         TsVal::Str(ref s) if s.is_empty() => b,
@@ -225,13 +244,14 @@ fn fetch_hermes_recent(
     for (id, title, cwd, proj_id, started, last_act) in rows.flatten() {
         let ts = pick_ts(last_act, started);
         let proj = pmap.get(&proj_id).cloned().unwrap_or(cwd);
-        if !matches_project(project_filter, &proj, &title) {
+        let safe_title = clean_redacted_title(Some(&title), 90);
+        if !matches_project(project_filter, &proj, &safe_title) {
             continue;
         }
         out.push(SessionSummary {
             harness: "hermes".to_string(),
             id,
-            title: clean_title(Some(&title), 90),
+            title: safe_title,
             project: proj,
             ts: fmt_ts(&ts),
             epoch: norm_epoch(&ts),
@@ -272,7 +292,7 @@ fn search_hermes(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionS
         .map(|(id, title, cwd, ts)| SessionSummary {
             harness: "hermes".to_string(),
             id,
-            title: clean_title(Some(&title), 90),
+            title: clean_redacted_title(Some(&title), 90),
             project: cwd,
             ts: fmt_ts(&ts),
             epoch: norm_epoch(&ts),
@@ -324,7 +344,7 @@ fn load_hermes_session(paths: &HearthPaths, target: &str) -> Option<SessionDetai
     Some(SessionDetail {
         harness: "hermes".to_string(),
         id,
-        title: clean_title(Some(&title), 90),
+        title: clean_raw_title(Some(&title)),
         project: cwd,
         updated: fmt_ts(&pick_ts(last_act, started)),
         turns,
@@ -380,14 +400,15 @@ fn fetch_t3_recent(
             ptitle
         };
         let proj = format!("{ptitle_s} ({wroot})");
-        if !matches_project(project_filter, &proj, &title) {
+        let safe_title = clean_redacted_title(Some(&title), 90);
+        if !matches_project(project_filter, &proj, &safe_title) {
             continue;
         }
         let prov_s = if prov.is_empty() { "?".to_string() } else { prov };
         out.push(SessionSummary {
             harness: format!("t3:{prov_s}"),
             id,
-            title: clean_title(Some(&title), 90),
+            title: safe_title,
             project: proj,
             ts: fmt_ts(&ts),
             epoch: norm_epoch(&ts),
@@ -442,7 +463,7 @@ fn search_t3(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSumma
             SessionSummary {
                 harness: format!("t3:{prov_s}"),
                 id,
-                title: clean_title(Some(&title), 90),
+                title: clean_redacted_title(Some(&title), 90),
                 project: format!("{ptitle_s} ({wroot})"),
                 ts: fmt_ts(&ts),
                 epoch: norm_epoch(&ts),
@@ -508,7 +529,7 @@ fn load_t3_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
     Some(SessionDetail {
         harness: format!("t3:{prov_s}"),
         id,
-        title: clean_title(Some(&title), 90),
+        title: clean_raw_title(Some(&title)),
         project: format!("{ptitle_s} ({wroot})"),
         updated: fmt_ts(&upd),
         turns,
@@ -517,7 +538,7 @@ fn load_t3_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
 
 // ---------- CLAUDE CODE (streaming BufReader) ----------
 
-fn claude_jsonl_files(paths: &HearthPaths) -> Vec<(PathBuf, f64)> {
+pub(crate) fn claude_jsonl_files(paths: &HearthPaths) -> Vec<(PathBuf, f64)> {
     let pdir = paths.claude_dir.join("projects");
     let Ok(proj_entries) = fs::read_dir(&pdir) else {
         return Vec::new();
@@ -549,7 +570,7 @@ fn claude_jsonl_files(paths: &HearthPaths) -> Vec<(PathBuf, f64)> {
     files
 }
 
-fn extract_claude_content(content: Option<&Value>) -> (String, Vec<String>) {
+pub(crate) fn extract_claude_content(content: Option<&Value>) -> (String, Vec<String>) {
     let Some(c) = content else {
         return (String::new(), Vec::new());
     };
@@ -578,7 +599,7 @@ fn extract_claude_content(content: Option<&Value>) -> (String, Vec<String>) {
     (texts.join("\n").trim().to_string(), tools)
 }
 
-fn claude_meta(path: &Path, mtime: f64) -> SessionSummary {
+fn claude_meta_with_raw_title(path: &Path, mtime: f64) -> (SessionSummary, String) {
     let mut title = String::new();
     let mut cwd = String::new();
     let mut session_id = path
@@ -634,14 +655,20 @@ fn claude_meta(path: &Path, mtime: f64) -> SessionSummary {
         cwd
     };
 
-    SessionSummary {
+    let raw_title = clean_raw_title(Some(&title));
+    let summary = SessionSummary {
         harness: "claude".to_string(),
         id: session_id,
-        title: clean_title(Some(&title), 90),
+        title: clean_redacted_title(Some(&title), 90),
         project,
         ts: fmt_epoch(mtime),
         epoch: mtime,
-    }
+    };
+    (summary, raw_title)
+}
+
+pub(crate) fn claude_meta(path: &Path, mtime: f64) -> SessionSummary {
+    claude_meta_with_raw_title(path, mtime).0
 }
 
 fn build_ci_matcher(query: &str) -> Option<regex::bytes::Regex> {
@@ -721,12 +748,24 @@ fn search_claude(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionS
 }
 
 fn load_claude_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail> {
-    let (path, mtime) = claude_jsonl_files(paths).into_iter().find(|(p, _)| {
+    let files = claude_jsonl_files(paths);
+    let (path, meta, raw_title) = if let Some((p, m)) = files.iter().find(|(p, _)| {
         p.file_stem()
             .and_then(|s| s.to_str())
             .is_some_and(|stem| stem == target || stem.starts_with(target))
-    })?;
-    let meta = claude_meta(&path, mtime);
+    }) {
+        let (meta, raw_title) = claude_meta_with_raw_title(p, *m);
+        (p.clone(), meta, raw_title)
+    } else {
+        files.into_iter().take(200).find_map(|(p, m)| {
+            let (meta, raw_title) = claude_meta_with_raw_title(&p, m);
+            if meta.id == target || meta.id.starts_with(target) {
+                Some((p, meta, raw_title))
+            } else {
+                None
+            }
+        })?
+    };
     let file = File::open(&path).ok()?;
     let reader = BufReader::new(file);
     let mut turns = Vec::new();
@@ -759,7 +798,7 @@ fn load_claude_session(paths: &HearthPaths, target: &str) -> Option<SessionDetai
     Some(SessionDetail {
         harness: "claude".to_string(),
         id: meta.id,
-        title: meta.title,
+        title: raw_title,
         project: meta.project,
         updated: meta.ts,
         turns,
@@ -804,13 +843,14 @@ fn fetch_codex_recent(
     let mut out = Vec::new();
     for (id, title, cwd, upd, cre) in rows.flatten() {
         let ts = pick_ts(upd, cre);
-        if !matches_project(project_filter, &cwd, &title) {
+        let safe_title = clean_redacted_title(Some(&title), 90);
+        if !matches_project(project_filter, &cwd, &safe_title) {
             continue;
         }
         out.push(SessionSummary {
             harness: "codex".to_string(),
             id,
-            title: clean_title(Some(&title), 90),
+            title: safe_title,
             project: cwd,
             ts: fmt_ts(&ts),
             epoch: norm_epoch(&ts),
@@ -864,7 +904,7 @@ fn search_codex(paths: &HearthPaths, query: &str, limit: usize) -> Vec<SessionSu
             out.push(SessionSummary {
                 harness: "codex".to_string(),
                 id,
-                title: clean_title(Some(&title), 90),
+                title: clean_redacted_title(Some(&title), 90),
                 project: cwd,
                 ts: fmt_ts(&ts),
                 epoch: norm_epoch(&ts),
@@ -967,7 +1007,7 @@ fn load_codex_session(paths: &HearthPaths, target: &str) -> Option<SessionDetail
     Some(SessionDetail {
         harness: "codex".to_string(),
         id,
-        title: clean_title(Some(&title), 90),
+        title: clean_raw_title(Some(&title)),
         project: cwd,
         updated: fmt_ts(&pick_ts(upd, cre)),
         turns,
@@ -1012,13 +1052,14 @@ fn fetch_opencode_recent(
     let mut out = Vec::new();
     for (id, title, dir, upd, cre) in rows.flatten() {
         let ts = pick_ts(upd, cre);
-        if !matches_project(project_filter, &dir, &title) {
+        let safe_title = clean_redacted_title(Some(&title), 90);
+        if !matches_project(project_filter, &dir, &safe_title) {
             continue;
         }
         out.push(SessionSummary {
             harness: "opencode".to_string(),
             id,
-            title: clean_title(Some(&title), 90),
+            title: safe_title,
             project: dir,
             ts: fmt_ts(&ts),
             epoch: norm_epoch(&ts),
@@ -1060,7 +1101,7 @@ fn search_opencode(paths: &HearthPaths, query: &str, limit: usize) -> Vec<Sessio
         .map(|(id, title, dir, ts)| SessionSummary {
             harness: "opencode".to_string(),
             id,
-            title: clean_title(Some(&title), 90),
+            title: clean_redacted_title(Some(&title), 90),
             project: dir,
             ts: fmt_ts(&ts),
             epoch: norm_epoch(&ts),
@@ -1153,7 +1194,7 @@ fn load_opencode_session(paths: &HearthPaths, target: &str) -> Option<SessionDet
     Some(SessionDetail {
         harness: "opencode".to_string(),
         id,
-        title: clean_title(Some(&title), 90),
+        title: clean_raw_title(Some(&title)),
         project: dir,
         updated: fmt_ts(&pick_ts(upd, cre)),
         turns,
@@ -1203,6 +1244,18 @@ pub fn list_recent(
 }
 
 pub fn search_sessions(
+    paths: &HearthPaths,
+    query: &str,
+    limit: usize,
+    source: &str,
+) -> Vec<SessionSummary> {
+    if let Some(hits) = crate::fts::search_sessions_fts(paths, query, limit, source) {
+        return hits;
+    }
+    search_sessions_live(paths, query, limit, source)
+}
+
+pub fn search_sessions_live(
     paths: &HearthPaths,
     query: &str,
     limit: usize,
@@ -1327,8 +1380,14 @@ pub fn render_handoff_markdown_opts(
         (sess.turns.as_slice(), 0)
     };
 
+    let title = if redact {
+        clean_redacted_title(Some(&sess.title), 90)
+    } else {
+        clean_title(Some(&sess.title), 90)
+    };
+
     let mut lines = vec![
-        format!("# Handoff Brief — {}", sess.title),
+        format!("# Handoff Brief — {}", title),
         String::new(),
         format!("- **Origin harness:** `{}` (`{}`)", sess.harness, sess.id),
         format!("- **Project / CWD:** `{}`", sess.project),

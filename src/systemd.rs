@@ -1,4 +1,4 @@
-//! Generate and optionally install Linux systemd --user path/service units for live sync.
+//! Generate and optionally install Linux `systemd --user` units and macOS `launchd` LaunchAgent plists for live sync.
 
 use crate::config::HearthPaths;
 use std::env;
