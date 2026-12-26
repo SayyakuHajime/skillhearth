@@ -675,3 +675,46 @@ fn test_unset_home_falls_back_to_system_passwd() {
     let resolved = skillhearth::config::resolve_system_home();
     assert!(resolved.is_some(), "system home should resolve on Unix");
 }
+
+#[test]
+fn test_launchd_app_bundle_and_icon() {
+    use skillhearth::systemd::{
+        install_launchd_app_bundle, launchd_app_bundle_dir, render_app_bundle_info_plist,
+        render_launchd_plist_with_env,
+    };
+    use std::collections::BTreeMap;
+
+    let tmp = TempDir::new().unwrap();
+    let paths = make_env(tmp.path());
+
+    let fake_bin = tmp.path().join("fake-skillhearth");
+    fs::write(&fake_bin, b"#!/bin/sh\necho ok\n").unwrap();
+
+    let bundle_exec = install_launchd_app_bundle(&paths, &fake_bin).unwrap();
+    let bundle_dir = launchd_app_bundle_dir(&paths);
+    assert_eq!(bundle_exec, bundle_dir.join("Contents/MacOS/skillhearth"));
+    assert!(bundle_exec.is_file());
+
+    let info_plist = fs::read_to_string(bundle_dir.join("Contents/Info.plist")).unwrap();
+    assert_eq!(info_plist, render_app_bundle_info_plist());
+    assert!(info_plist.contains("<string>io.skillhearth.sync</string>"));
+    assert!(info_plist.contains("<string>AppIcon</string>"));
+    assert!(info_plist.contains("<key>LSBackgroundOnly</key>"));
+
+    let icns = fs::read(bundle_dir.join("Contents/Resources/AppIcon.icns")).unwrap();
+    assert!(icns.starts_with(b"icns"), "AppIcon.icns must have valid Apple icns header");
+    assert!(icns.len() > 10_000);
+
+    // Re-running with bundle_exec itself as source must succeed cleanly (no self-copy truncation).
+    let re = install_launchd_app_bundle(&paths, &bundle_exec).unwrap();
+    assert_eq!(re, bundle_exec);
+    assert_eq!(fs::read(&bundle_exec).unwrap(), b"#!/bin/sh\necho ok\n");
+
+    let plist = render_launchd_plist_with_env(
+        &paths,
+        &bundle_exec.display().to_string(),
+        &BTreeMap::new(),
+    );
+    assert!(plist.contains("<key>AssociatedBundleIdentifiers</key>"));
+    assert!(plist.contains("<string>io.skillhearth.sync</string>"));
+}
