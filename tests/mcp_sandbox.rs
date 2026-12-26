@@ -546,8 +546,13 @@ fn test_fts5_incremental_sync_and_secret_redaction() {
     let c2_new = search_sessions_fts(&paths, "beta_v2_marker", 10, "claude").unwrap();
     assert_eq!(c2_new.len(), 1);
 
-    // Assert FTS5 external-content integrity-check passes after incremental update.
-    let cache_db_path = paths.source_dir.join("sessions-fts.db");
+    // Assert FTS5 external-content integrity-check passes after incremental update,
+    // and verify the cache lives in platform cache_dir (not inside canonical source_dir).
+    let cache_db_path = paths.fts_cache_path();
+    assert!(
+        !paths.source_dir.join("sessions-fts.db").exists(),
+        "sessions-fts.db must live in cache_dir, not inside canonical source_dir"
+    );
     {
         let cache_conn = Connection::open(&cache_db_path).unwrap();
         cache_conn
@@ -600,10 +605,14 @@ fn test_fts5_incremental_sync_and_secret_redaction() {
     assert_eq!(hits2.len(), 1);
     assert_eq!(hits2[0].id, "sess-fts-002");
 
-    // Full rebuild succeeds and indexes both Hermes sessions.
+    // Legacy cache inside source_dir should be cleaned up on rebuild_index.
+    let legacy_cache = paths.source_dir.join("sessions-fts.db");
+    fs::write(&legacy_cache, b"legacy").unwrap();
     let (count, cache_path) = rebuild_index(&paths).unwrap();
     assert_eq!(count, 2);
+    assert_eq!(cache_path, cache_db_path);
     assert!(cache_path.exists());
+    assert!(!legacy_cache.exists(), "rebuild_index must clean up legacy source_dir cache");
 }
 
 #[test]

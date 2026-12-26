@@ -1,8 +1,21 @@
 //! Generate and optionally install Linux `systemd --user` units and macOS `launchd` LaunchAgent plists for live sync.
 
 use crate::config::HearthPaths;
+use std::collections::BTreeMap;
 use std::env;
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+const LAUNCHD_ENV_KEYS: &[&str] = &[
+    "SKILLHEARTH_HOME",
+    "SKILLHEARTH_CACHE_DIR",
+    "HERMES_HOME",
+    "GEMINI_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_DATA_DIR",
+    "T3CODE_HOME",
+];
 
 pub struct SystemdResult {
     pub path_file: String,
@@ -118,7 +131,23 @@ pub struct LaunchdResult {
     pub plist_xml: String,
 }
 
-pub fn render_launchd_plist(paths: &HearthPaths, exec_bin: &str) -> String {
+fn collect_launchd_env() -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    for key in LAUNCHD_ENV_KEYS {
+        if let Ok(val) = env::var(key)
+            && !val.trim().is_empty()
+        {
+            vars.insert((*key).to_string(), val);
+        }
+    }
+    vars
+}
+
+pub fn render_launchd_plist_with_env(
+    paths: &HearthPaths,
+    exec_bin: &str,
+    env_vars: &BTreeMap<String, String>,
+) -> String {
     let mut watch_paths = vec![
         paths.soul_md.display().to_string(),
         paths.user_md.display().to_string(),
@@ -130,7 +159,10 @@ pub fn render_launchd_plist(paths: &HearthPaths, exec_bin: &str) -> String {
     ];
     for (_, root, sdir) in paths.provider_skill_dirs() {
         if root.exists() {
-            watch_paths.push(sdir.display().to_string());
+            let s = sdir.display().to_string();
+            if !watch_paths.contains(&s) {
+                watch_paths.push(s);
+            }
         }
     }
     let watch_xml: String = watch_paths
@@ -138,6 +170,21 @@ pub fn render_launchd_plist(paths: &HearthPaths, exec_bin: &str) -> String {
         .map(|p| format!("    <string>{}</string>\n", xml_escape(p)))
         .collect();
     let exec_xml = xml_escape(exec_bin);
+
+    let env_xml = if env_vars.is_empty() {
+        String::new()
+    } else {
+        let mut entries = String::from("  <key>EnvironmentVariables</key>\n  <dict>\n");
+        for (k, v) in env_vars {
+            entries.push_str(&format!(
+                "    <key>{}</key>\n    <string>{}</string>\n",
+                xml_escape(k),
+                xml_escape(v)
+            ));
+        }
+        entries.push_str("  </dict>\n");
+        entries
+    };
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -151,7 +198,7 @@ pub fn render_launchd_plist(paths: &HearthPaths, exec_bin: &str) -> String {
     <string>{exec_xml}</string>
     <string>sync</string>
   </array>
-  <key>WatchPaths</key>
+{env_xml}  <key>WatchPaths</key>
   <array>
 {watch_xml}  </array>
   <key>RunAtLoad</key>
@@ -160,6 +207,16 @@ pub fn render_launchd_plist(paths: &HearthPaths, exec_bin: &str) -> String {
 </plist>
 "#
     )
+}
+
+pub fn render_launchd_plist(paths: &HearthPaths, exec_bin: &str) -> String {
+    let env_vars = collect_launchd_env();
+    render_launchd_plist_with_env(paths, exec_bin, &env_vars)
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    unsafe { libc::getuid() }
 }
 
 pub fn install_launchd_agent(paths: &HearthPaths, dry_run: bool) -> LaunchdResult {
@@ -175,15 +232,39 @@ pub fn install_launchd_agent(paths: &HearthPaths, dry_run: bool) -> LaunchdResul
         if let Err(e) = crate::sync::atomic_write(&plist_file, &plist_xml) {
             eprintln!("warning: failed to write {}: {e}", plist_file.display());
         }
-        let _ = Command::new("launchctl")
-            .args(["unload", &plist_file.display().to_string()])
-            .status();
-        if let Ok(st) = Command::new("launchctl")
-            .args(["load", "-w", &plist_file.display().to_string()])
-            .status()
-            && !st.success()
+        #[cfg(unix)]
         {
-            eprintln!("warning: launchctl load exited with {st}");
+            let uid = current_uid();
+            let domain = format!("gui/{uid}");
+            let service = format!("gui/{uid}/io.skillhearth.sync");
+            let plist_str = plist_file.display().to_string();
+
+            // Cleanly unload any existing agent without noisy stderr on first install.
+            let _ = Command::new("launchctl")
+                .args(["bootout", &service])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = Command::new("launchctl")
+                .args(["enable", &service])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            match Command::new("launchctl")
+                .args(["bootstrap", &domain, &plist_str])
+                .output()
+            {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    eprintln!(
+                        "warning: launchctl bootstrap exited with {}: {}",
+                        out.status,
+                        stderr.trim()
+                    );
+                }
+                Err(e) => eprintln!("warning: failed to execute launchctl: {e}"),
+            }
         }
     }
 

@@ -38,7 +38,7 @@ struct IndexedDoc {
 }
 
 fn cache_db_path(paths: &HearthPaths) -> std::path::PathBuf {
-    paths.source_dir.join("sessions-fts.db")
+    paths.fts_cache_path()
 }
 
 fn file_stamp(path: &Path) -> Option<String> {
@@ -670,13 +670,20 @@ fn ensure_synced(conn: &mut Connection, paths: &HearthPaths, source: &str) {
 /// Force a full reindex of all 5 harnesses and return `(total_docs, db_path)`.
 pub fn rebuild_index(paths: &HearthPaths) -> Option<(usize, std::path::PathBuf)> {
     let db_path = cache_db_path(paths);
-    let _ = fs::remove_file(&db_path);
-    let mut wal_os = db_path.as_os_str().to_os_string();
-    wal_os.push("-wal");
-    let _ = fs::remove_file(Path::new(&wal_os));
-    let mut shm_os = db_path.as_os_str().to_os_string();
-    shm_os.push("-shm");
-    let _ = fs::remove_file(Path::new(&shm_os));
+    let remove_sqlite_triplet = |base: &Path| {
+        let _ = fs::remove_file(base);
+        for suffix in ["-wal", "-shm"] {
+            let mut os = base.as_os_str().to_os_string();
+            os.push(suffix);
+            let _ = fs::remove_file(Path::new(&os));
+        }
+    };
+    remove_sqlite_triplet(&db_path);
+    // Clean up legacy pre-0.2.1 cache inside canonical source_dir if present.
+    let legacy_db = paths.source_dir.join("sessions-fts.db");
+    if legacy_db != db_path {
+        remove_sqlite_triplet(&legacy_db);
+    }
 
     let mut conn = open_cache_db(paths)?;
     ensure_synced(&mut conn, paths, "all");

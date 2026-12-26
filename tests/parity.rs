@@ -526,3 +526,152 @@ fn test_systemd_launchd_escaping_and_session_hardening() {
     assert!(md.contains("[REDACTED_GITHUB_TOKEN]"));
     assert!(md.contains("[REDACTED_AWS_KEY]"));
 }
+
+#[test]
+fn test_t3_antigravity_autodiscovery_launchd_env_and_dynamic_gemini_md() {
+    use skillhearth::systemd::render_launchd_plist_with_env;
+    use std::collections::BTreeMap;
+
+    let tmp = TempDir::new().unwrap();
+    let paths = make_env(tmp.path());
+    add_skill(&paths.skills_dir, "coding/probe-sh", "Probe skill", "Safe.");
+
+    // Create a T3 Antigravity provider root WITHOUT setting GEMINI_HOME.
+    let t3_ag = paths
+        .t3_dir
+        .join("userdata/providers/antigravity/deadbeef1234");
+    fs::create_dir_all(t3_ag.join("config/skills")).unwrap();
+    fs::write(
+        &paths.mcp_file,
+        serde_json::to_string(&json!({
+            "mcpServers": { "demo": { "command": "npx", "args": ["-y", "demo"] } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let res = run_sync(&paths, false);
+    assert!(res.rules_updated.contains(&"gemini".to_string()));
+    assert!(res.mcp.updated.contains(&"gemini".to_string()));
+
+    // Skill symlinked into T3 Antigravity skills dir even without GEMINI_HOME set.
+    let linked = t3_ag.join("config/skills/probe-sh");
+    assert!(
+        fs::symlink_metadata(&linked)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::canonicalize(&linked).unwrap(),
+        fs::canonicalize(paths.skills_dir.join("coding/probe-sh")).unwrap()
+    );
+
+    // Generated GEMINI.md uses the actual resolved T3 Antigravity skills path, not ~/.gemini/.
+    let ag_gemini_md = fs::read_to_string(t3_ag.join("GEMINI.md")).unwrap();
+    assert!(
+        ag_gemini_md.contains("~/.t3/userdata/providers/antigravity/deadbeef1234/config/skills/"),
+        "expected dynamic T3 Antigravity path in GEMINI.md, got:\n{ag_gemini_md}"
+    );
+    assert!(!ag_gemini_md.contains("~/.gemini/config/skills/"));
+
+    // MCP config synced to T3 Antigravity root as well as ~/.gemini.
+    assert!(t3_ag.join("config/mcp_config.json").exists());
+
+    // launchd plist preserves explicit env vars (XML-escaped) and watches T3 Antigravity skills.
+    let mut env_vars = BTreeMap::new();
+    env_vars.insert("GEMINI_HOME".to_string(), t3_ag.display().to_string());
+    let plist = render_launchd_plist_with_env(&paths, "/usr/local/bin/skillhearth", &env_vars);
+    assert!(plist.contains("<key>EnvironmentVariables</key>"));
+    assert!(plist.contains("<key>GEMINI_HOME</key>"));
+    assert!(plist.contains(&t3_ag.join("config/skills").display().to_string()));
+}
+
+#[test]
+fn test_portable_mcp_command_and_canonical_skill_adoption() {
+    let tmp = TempDir::new().unwrap();
+    let paths = make_env(tmp.path());
+
+    // 1. Portable MCP command resolution: tilde expansion + cross-OS missing path fallback.
+    let local_bin = paths.home.join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let fake_tool = local_bin.join("my-fast-mcp");
+    fs::write(&fake_tool, "#!/bin/sh\n").unwrap();
+
+    fs::write(
+        &paths.mcp_file,
+        serde_json::to_string(&json!({
+            "mcpServers": {
+                "crossOs": { "command": "/home/other-machine/.cargo/bin/my-fast-mcp", "args": ["mcp"] },
+                "tildeTool": { "command": "~/.local/bin/my-fast-mcp", "args": ["serve"] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 2. Provider-native real skill & pre-existing inverted symlink in shared_skills_dir.
+    add_skill(
+        &paths.codex_dir.join("skills"),
+        "native-codex-skill",
+        "Installed directly in codex",
+        "Safe.",
+    );
+    let legacy_real = add_skill(
+        &paths.codex_dir.join("skills"),
+        "legacy-inverted",
+        "Was symlinked outward from shared/",
+        "Safe.",
+    );
+    fs::create_dir_all(&paths.shared_skills_dir).unwrap();
+    std::os::unix::fs::symlink(&legacy_real, paths.shared_skills_dir.join("legacy-inverted"))
+        .unwrap();
+
+    let res = run_sync(&paths, false);
+    assert!(res.mcp.updated.contains(&"claude".to_string()));
+
+    let cdata: Value =
+        serde_json::from_str(&fs::read_to_string(&paths.claude_json).unwrap()).unwrap();
+    assert_eq!(
+        cdata["mcpServers"]["crossOs"]["command"],
+        json!(fake_tool.display().to_string())
+    );
+    assert_eq!(
+        cdata["mcpServers"]["tildeTool"]["command"],
+        json!(fake_tool.display().to_string())
+    );
+
+    // Both skills must now be REAL canonical directories under shared_skills_dir (not symlinks!),
+    // with harnesses symlinking outward to canonical shared_skills_dir.
+    for name in ["native-codex-skill", "legacy-inverted"] {
+        let canonical = paths.shared_skills_dir.join(name);
+        let meta = fs::symlink_metadata(&canonical).unwrap();
+        assert!(
+            meta.is_dir() && !meta.file_type().is_symlink(),
+            "{name} must be owned as a real dir in shared_skills_dir"
+        );
+        assert!(canonical.join("SKILL.md").exists());
+
+        for pdir in [paths.codex_dir.join("skills"), paths.claude_dir.join("skills")] {
+            let link = pdir.join(name);
+            assert!(
+                fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "{} must be a symlink pointing to canonical shared_skills_dir",
+                link.display()
+            );
+            assert_eq!(
+                fs::canonicalize(&link).unwrap(),
+                fs::canonicalize(&canonical).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_unset_home_falls_back_to_system_passwd() {
+    let resolved = skillhearth::config::resolve_system_home();
+    assert!(resolved.is_some(), "system home should resolve on Unix");
+}

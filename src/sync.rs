@@ -342,10 +342,120 @@ fn is_managed_symlink(
 }
 
 pub fn has_excluded_skill_part(path: &Path) -> bool {
-    path.components().any(|c| {
-        let s = c.as_os_str();
-        s == ".archive" || s == "t3-shared" || s == "shared"
-    })
+    path.components().any(|c| c.as_os_str() == ".archive")
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_symlink() {
+            let target = fs::read_link(&from)?;
+            unix_fs::symlink(target, &to)?;
+        } else if ty.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+            if let Ok(meta) = fs::metadata(&from) {
+                let _ = fs::set_permissions(&to, meta.permissions());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn move_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let fname = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("skill");
+    let staging = dst.with_file_name(format!(".{fname}.skillhearth.tmp.{pid}.{nanos}"));
+    if let Err(e) = copy_dir_recursive(src, &staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&staging, dst) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    fs::remove_dir_all(src)?;
+    Ok(())
+}
+
+fn find_executable_for_host(paths: &HearthPaths, name: &str) -> Option<PathBuf> {
+    if name == "skillhearth"
+        && let Ok(exe) = std::env::current_exe()
+        && exe.file_stem().and_then(|s| s.to_str()) == Some("skillhearth")
+        && exe.exists()
+    {
+        return Some(exe);
+    }
+    let mut candidates = vec![
+        paths.home.join(".local").join("bin").join(name),
+        paths.home.join(".cargo").join("bin").join(name),
+    ];
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join(name));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Normalize cross-OS MCP `command` entries when syncing to harnesses:
+/// - Expands `~/` against the local user's home.
+/// - Resolves bare `"skillhearth"` to the running `skillhearth` binary when available.
+/// - If an absolute `command` path does not exist on this machine (e.g. a Linux `/home/...`
+///   path synced to macOS), resolves its binary name from `~/.local/bin`, `~/.cargo/bin`,
+///   `$PATH`, or `current_exe()`.
+pub fn resolve_portable_mcp_spec(paths: &HearthPaths, spec: &Value) -> Value {
+    let Some(obj) = spec.as_object() else {
+        return spec.clone();
+    };
+    let Some(cmd) = obj.get("command").and_then(Value::as_str) else {
+        return spec.clone();
+    };
+
+    let resolved: Option<PathBuf> = if cmd.starts_with("~/") || cmd == "~" {
+        Some(crate::config::expand_tilde(cmd, &paths.home))
+    } else if cmd == "skillhearth" {
+        find_executable_for_host(paths, "skillhearth")
+    } else {
+        let p = Path::new(cmd);
+        if p.is_absolute() && !p.exists() {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|name| find_executable_for_host(paths, name))
+        } else {
+            None
+        }
+    };
+
+    match resolved {
+        Some(new_cmd) => {
+            let mut cloned = obj.clone();
+            cloned.insert(
+                "command".to_string(),
+                Value::String(new_cmd.display().to_string()),
+            );
+            Value::Object(cloned)
+        }
+        None => spec.clone(),
+    }
 }
 
 pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
@@ -360,7 +470,55 @@ pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
         }
     }
 
-    // 1. Prune broken symlinks
+    // 1a. Repair inverted symlinks in shared_skills_dir (symlinks pointing outward to a real
+    // provider-owned skill dir) so canonical ~/.skillhearth/skills/ owns every real directory.
+    if paths.shared_skills_dir.exists()
+        && let Ok(entries) = fs::read_dir(&paths.shared_skills_dir)
+    {
+        let canonical_skills_root = fs::canonicalize(&paths.skills_dir).ok();
+        let canonical_provider_dirs: Vec<PathBuf> = skill_dirs
+            .iter()
+            .filter_map(|(_, d)| fs::canonicalize(d).ok())
+            .collect();
+        let mut items: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        items.sort();
+        for item in items {
+            if !is_symlink(&item) || !item.exists() {
+                continue;
+            }
+            let Ok(target) = fs::canonicalize(&item) else {
+                continue;
+            };
+            let inside_source = canonical_skills_root
+                .as_ref()
+                .is_some_and(|r| target.starts_with(r));
+            let inside_provider = canonical_provider_dirs
+                .iter()
+                .any(|r| target.starts_with(r));
+            if !inside_source
+                && inside_provider
+                && target.is_dir()
+                && target.join("SKILL.md").exists()
+            {
+                stats.harness_to_source += 1;
+                stats.actions.push(format!(
+                    "adopt inverted symlink {} <- {}",
+                    item.display(),
+                    target.display()
+                ));
+                if !dry_run {
+                    let _ = fs::remove_file(&item);
+                    if move_dir(&target, &item).is_ok() {
+                        let _ = unix_fs::symlink(&item, &target);
+                    } else {
+                        let _ = unix_fs::symlink(&target, &item);
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b. Prune broken symlinks
     let mut check_dirs: Vec<PathBuf> = skill_dirs.iter().map(|(_, d)| d.clone()).collect();
     if paths.shared_skills_dir.exists() {
         check_dirs.push(paths.shared_skills_dir.clone());
@@ -383,7 +541,7 @@ pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
         }
     }
 
-    // 2. Collect native source active skills
+    // 2. Collect native source active skills (including adopted real dirs in shared_skills_dir)
     let mut source_active: BTreeMap<String, PathBuf> = BTreeMap::new();
     if paths.skills_dir.exists() {
         let mut skill_mds: Vec<PathBuf> = WalkDir::new(&paths.skills_dir)
@@ -468,21 +626,32 @@ pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
         }
     }
 
-    // 5. Symlink provider-native skills -> source shared dir & other providers
+    // 5. Adopt provider-native skills into canonical shared_skills_dir & symlink back to harnesses
     for (name, src) in &provider_native {
         let h_dst = paths.shared_skills_dir.join(name);
-        if !h_dst.exists() && !is_symlink(&h_dst) {
+        let canonical_target = if !h_dst.exists() && !is_symlink(&h_dst) {
             stats.harness_to_source += 1;
             stats
                 .actions
-                .push(format!("symlink {} -> {}", h_dst.display(), src.display()));
+                .push(format!("adopt {} -> {}", src.display(), h_dst.display()));
             if !dry_run {
-                let _ = unix_fs::symlink(src, &h_dst);
+                if move_dir(src, &h_dst).is_ok() {
+                    let _ = unix_fs::symlink(&h_dst, src);
+                    h_dst.clone()
+                } else {
+                    // Fallback if rename/copy fails due to permissions
+                    let _ = unix_fs::symlink(src, &h_dst);
+                    src.clone()
+                }
+            } else {
+                h_dst.clone()
             }
-        }
+        } else {
+            h_dst.clone()
+        };
         for (pname, pdir) in &skill_dirs {
             let dst = pdir.join(name);
-            if !is_skill_allowed(paths, pname, name, src, &filters) {
+            if !is_skill_allowed(paths, pname, name, &canonical_target, &filters) {
                 stats.filtered += 1;
                 if is_symlink(&dst) && is_managed_symlink(paths, &dst, &skill_dirs) {
                     stats.pruned += 1;
@@ -497,23 +666,27 @@ pub fn sync_skills(paths: &HearthPaths, dry_run: bool) -> SkillSyncStats {
             }
             if !dst.exists() && !is_symlink(&dst) {
                 stats.source_to_harness += 1;
-                stats
-                    .actions
-                    .push(format!("symlink {} -> {}", dst.display(), src.display()));
+                stats.actions.push(format!(
+                    "symlink {} -> {}",
+                    dst.display(),
+                    canonical_target.display()
+                ));
                 if !dry_run {
-                    let _ = unix_fs::symlink(src, &dst);
+                    let _ = unix_fs::symlink(&canonical_target, &dst);
                 }
             } else if is_symlink(&dst) && is_managed_symlink(paths, &dst, &skill_dirs) {
                 let current_target = fs::canonicalize(&dst).ok();
-                let desired_target = fs::canonicalize(src).ok();
+                let desired_target = fs::canonicalize(&canonical_target).ok();
                 if current_target != desired_target {
                     stats.source_to_harness += 1;
-                    stats
-                        .actions
-                        .push(format!("repoint {} -> {}", dst.display(), src.display()));
+                    stats.actions.push(format!(
+                        "repoint {} -> {}",
+                        dst.display(),
+                        canonical_target.display()
+                    ));
                     if !dry_run {
                         let _ = fs::remove_file(&dst);
-                        let _ = unix_fs::symlink(src, &dst);
+                        let _ = unix_fs::symlink(&canonical_target, &dst);
                     }
                 }
             }
@@ -916,9 +1089,13 @@ fn sync_codex_mcp(
 }
 
 pub fn sync_mcp(paths: &HearthPaths, dry_run: bool) -> McpSyncStats {
-    let Some(servers) = load_canonical_mcp(paths) else {
+    let Some(raw_servers) = load_canonical_mcp(paths) else {
         return McpSyncStats::default();
     };
+    let servers: Map<String, Value> = raw_servers
+        .into_iter()
+        .map(|(k, v)| (k, resolve_portable_mcp_spec(paths, &v)))
+        .collect();
     let mut state = load_state(paths);
     let prev_managed: BTreeSet<String> = state.managed_mcp.iter().cloned().collect();
     let mut stats = McpSyncStats {
@@ -948,20 +1125,22 @@ pub fn sync_mcp(paths: &HearthPaths, dry_run: bool) -> McpSyncStats {
         }
     }
 
-    if paths.gemini_dir.join("config").exists() {
-        let (ch, n) = sync_json_mcp_target(
-            "gemini",
-            &paths.gemini_dir.join("config").join("mcp_config.json"),
-            "mcpServers",
-            &servers,
-            &prev_managed,
-            |s| s.clone(),
-            dry_run,
-            false,
-        );
-        stats.notes.extend(n);
-        if ch {
-            stats.updated.push("gemini".to_string());
+    for groot in paths.gemini_roots() {
+        if groot.join("config").exists() {
+            let (ch, n) = sync_json_mcp_target(
+                "gemini",
+                &groot.join("config").join("mcp_config.json"),
+                "mcpServers",
+                &servers,
+                &prev_managed,
+                |s| s.clone(),
+                dry_run,
+                false,
+            );
+            stats.notes.extend(n);
+            if ch && !stats.updated.iter().any(|u| u == "gemini") {
+                stats.updated.push("gemini".to_string());
+            }
         }
     }
 
@@ -1087,7 +1266,7 @@ pub fn run_sync(paths: &HearthPaths, dry_run: bool) -> SyncReport {
             continue;
         }
         let block = build_sync_block(paths, &label);
-        if sync_rule_file(&path, &block, dry_run) {
+        if sync_rule_file(&path, &block, dry_run) && !updated_rules.contains(&name) {
             updated_rules.push(name);
         }
     }

@@ -561,7 +561,13 @@ pub fn cmd_init_hearth(base_paths: &HearthPaths, target_dir: Option<&Path>, from
 
 pub fn run() {
     let cli = Cli::parse();
-    let paths = HearthPaths::from_env();
+    let paths = match HearthPaths::try_from_env() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            process::exit(1);
+        }
+    };
 
     match cli.command {
         Some(Commands::Status { json }) => cmd_status(&paths, json),
