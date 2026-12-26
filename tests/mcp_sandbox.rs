@@ -605,14 +605,60 @@ fn test_fts5_incremental_sync_and_secret_redaction() {
     assert_eq!(hits2.len(), 1);
     assert_eq!(hits2[0].id, "sess-fts-002");
 
+    // Mutate only sess-fts-002 (bump last_activity_at + add message) and verify per-session
+    // incremental update preserves sess-rust-001 and passes FTS5 integrity-check.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO messages (session_id, role, content, tool_name, timestamp) VALUES (?1, ?2, ?3, ?4, ?5)",
+            ("sess-fts-002", "assistant", "Incremental delta upsert token delta_xyz_99", Option::<String>::None, 1760000350.0_f64),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET last_activity_at = ?1 WHERE id = ?2",
+            (1760000400.0_f64, "sess-fts-002"),
+        )
+        .unwrap();
+    }
+    let hits3 = search_sessions_fts(&paths, "delta_xyz_99", 10, "hermes").unwrap();
+    assert_eq!(hits3.len(), 1);
+    assert_eq!(hits3[0].id, "sess-fts-002");
+    assert_eq!(
+        search_sessions_fts(&paths, "Migrate MCP", 10, "hermes").unwrap().len(),
+        1
+    );
+    // Delete sess-fts-002 from Hermes DB and verify incremental delete removes it cleanly.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute("DELETE FROM sessions WHERE id = ?1", ["sess-fts-002"])
+            .unwrap();
+    }
+    assert!(
+        search_sessions_fts(&paths, "delta_xyz_99", 10, "hermes")
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let cache_conn = Connection::open(&cache_db_path).unwrap();
+        cache_conn
+            .execute("INSERT INTO session_fts(session_fts) VALUES('integrity-check')", [])
+            .expect("FTS5 integrity-check must pass after incremental SQLite update & delete");
+    }
+
     // Legacy cache inside source_dir should be cleaned up on rebuild_index.
     let legacy_cache = paths.source_dir.join("sessions-fts.db");
     fs::write(&legacy_cache, b"legacy").unwrap();
     let (count, cache_path) = rebuild_index(&paths).unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 1);
     assert_eq!(cache_path, cache_db_path);
     assert!(cache_path.exists());
     assert!(!legacy_cache.exists(), "rebuild_index must clean up legacy source_dir cache");
+    {
+        let cache_conn = Connection::open(&cache_db_path).unwrap();
+        cache_conn
+            .execute("INSERT INTO session_fts(session_fts) VALUES('integrity-check')", [])
+            .expect("FTS5 integrity-check must pass after parallel bulk rebuild");
+    }
 }
 
 #[test]
