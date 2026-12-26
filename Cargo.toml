@@ -1,6 +1,6 @@
 [package]
 name = "skillhearth"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version = "1.98"
 description = "Fast Rust CLI & MCP server to sync AI agent skills, memory & MCP across Hermes, T3 Code, Claude Code, Codex, Gemini, and OpenCode — with FTS5 session search, security audit & Monty Python sandbox."
